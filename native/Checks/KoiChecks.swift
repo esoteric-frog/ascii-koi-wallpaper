@@ -39,12 +39,12 @@ func registerKoi() {
     check("koi.palette") {
         for w in Water.all {
             let P = Palette(w), J = values()["P"][w.name]
-            let flat = { (c: RGB, n: String) in expect(c == J[n].arr.map(\.d), "\(w.name).\(n) \(c) want \(J[n].arr.map(\.d))") }
+            let flat = { (c: RGB, n: String) in expect([c.x, c.y, c.z] == J[n].arr.map(\.d), "\(w.name).\(n) \(c) want \(J[n].arr.map(\.d))") }
             expect(P.dark == (J["dark"].d == 1), "dark")
             for (c, n) in [(P.water, "water"), (P.ink, "ink"), (P.white, "white"), (P.red, "red"), (P.black, "black"), (P.eye, "eye"), (P.fin, "fin"), (P.dot, "dot"), (P.food, "food")] { flat(c, n) }
             for name in COLOURS {
                 let s = P.koi[name]!, js = J["koi"][name]
-                for (c, n) in [(s.red, "red"), (s.white, "white"), (s.black, "black"), (s.fin, "fin")] { expect(c == js[n].arr.map(\.d), "\(w.name).\(name).\(n)") }
+                for (c, n) in [(s.red, "red"), (s.white, "white"), (s.black, "black"), (s.fin, "fin")] { expect([c.x, c.y, c.z] == js[n].arr.map(\.d), "\(w.name).\(name).\(n)") }
             }
         }
     }

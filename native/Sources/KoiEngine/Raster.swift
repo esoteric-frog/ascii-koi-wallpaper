@@ -8,20 +8,30 @@ extension Pond {
         var spine = [Float](repeating: 0, count: N * 2), arc = [Float](repeating: 0, count: N)
         var arcTotal = 1.0, S = 0.0, V = 0.0, D = 0.0, TX = 1.0, TY = 0.0, SEG = 0
         var hit = Hit()
+        // per segment, from the Float32 spine: ax, ay, sx, sy, len2 (|| 1), len, arc
+        var seg = [Double](repeating: 0, count: (N - 1) * 7)
+        var finsL = Fins(flare: 1), finsR = Fins(flare: 1)
+        mutating func prepare() {
+            for n in 0..<(N - 1) {
+                let ax = Double(spine[n * 2]), ay = Double(spine[n * 2 + 1]), sx = Double(spine[n * 2 + 2]) - ax, sy = Double(spine[n * 2 + 3]) - ay
+                var len2 = sx * sx + sy * sy; if len2 == 0 { len2 = 1 }
+                seg[n * 7] = ax; seg[n * 7 + 1] = ay; seg[n * 7 + 2] = sx; seg[n * 7 + 3] = sy
+                seg[n * 7 + 4] = len2; seg[n * 7 + 5] = len2.squareRoot(); seg[n * 7 + 6] = Double(arc[n])
+            }
+        }
 
         // pond.js:338-354
         @inline(__always) mutating func sample(_ px: Double, _ py: Double, _ L: Double, _ flareL: Double, _ flareR: Double, _ from: Int = 0, _ to: Int = N - 2) -> Bool {
             var best = Double.infinity, bs = 0.0, sign = 1.0, past = 0.0, ahead = 0.0, lateral = 0.0
             var n = from
             while n <= to {
-                let ax = Double(spine[n * 2]), ay = Double(spine[n * 2 + 1]), sx = Double(spine[n * 2 + 2]) - ax, sy = Double(spine[n * 2 + 3]) - ay
-                var len2 = sx * sx + sy * sy; if len2 == 0 { len2 = 1 }
+                let o = n * 7, ax = seg[o], ay = seg[o + 1], sx = seg[o + 2], sy = seg[o + 3], len2 = seg[o + 4]
                 let raw = ((px - ax) * sx + (py - ay) * sy) / len2, u = clamp(raw, 0, 1)
                 let ex = px - ax - sx * u, ey = py - ay - sy * u
                 let d2 = ex * ex + ey * ey
                 if d2 < best {
-                    let len = len2.squareRoot(), cross = sx * (py - ay) - sy * (px - ax)
-                    best = d2; bs = (Double(arc[n]) + u * len) / arcTotal; sign = cross >= 0 ? 1 : -1
+                    let len = seg[o + 5], cross = sx * (py - ay) - sy * (px - ax)
+                    best = d2; bs = (seg[o + 6] + u * len) / arcTotal; sign = cross >= 0 ? 1 : -1
                     past = n == N - 2 ? max(0, raw - 1) * len : 0
                     ahead = n == 0 ? max(0, -raw) * len : 0
                     lateral = abs(cross) / len; TX = sx / len; TY = sy / len; SEG = n
@@ -29,7 +39,7 @@ extension Pond {
                 n += 1
             }
             D = best.squareRoot(); S = bs; V = D * sign
-            return classify(bs, D / L, past / L, sign > 0 ? flareL : flareR, ahead / L, lateral / L, &hit)
+            return classify(bs, D / L, past / L, sign > 0 ? finsL : finsR, ahead / L, lateral / L, &hit)
         }
     }
 
@@ -53,6 +63,7 @@ extension Pond {
         sm.arcTotal = Double(sm.arc[N - 1]); if sm.arcTotal == 0 { sm.arcTotal = 1 }
         let bank = clamp(f.turn * 0.5, -0.3, 0.3), scull = 0.15 * (1 - f.beat) * jsin(f.phase * 0.5)
         let flareL = 1 + scull - bank, flareR = 1 - scull + bank
+        sm.finsL = Fins(flare: flareL); sm.finsR = Fins(flare: flareR); sm.prepare()
         var x0 = Double.infinity, y0 = Double.infinity, x1 = -Double.infinity, y1 = -Double.infinity
         for n in 0..<N {
             x0 = min(x0, Double(sm.spine[n * 2])); x1 = max(x1, Double(sm.spine[n * 2]))
@@ -135,7 +146,7 @@ extension Pond {
     public func render(dim box: Box?) -> DrawList {
         for i in touched { tileA[i] = 0; glyphA[i] = 0; tintA[i] = 0 }
         touched.removeAll(keepingCapacity: true)
-        for i in shade.indices { shade[i] = 0 }
+        shade.update(repeating: 0, count: nCells)
         let pad = cw * 8
         let dimAt: (Double, Double) -> Double = box.map { box in { x, y in
             let d = hypot(max(box.left - x, 0, x - box.right), max(box.top - y, 0, y - box.bottom))
@@ -157,7 +168,7 @@ extension Pond {
         @inline(__always) func snap(_ v: Double) -> Double { jsRound(v * dpr) / dpr }
         let gap = cw * 0.05, spark = 0.022
         cx.fill = shadeFill
-        for i in shade.indices {
+        for i in 0..<nCells {
             if !(shade[i] > 0) { continue }
             let x = Double(i % cols) * cw, y = Double(i / cols) * ch
             cx.setAlpha(Double(shade[i])); cx.rect(snap(x), snap(y), snap(x + cw) - snap(x), snap(y + ch) - snap(y))
@@ -169,6 +180,7 @@ extension Pond {
             cx.setAlpha(Double(tileA[i])); cx.rect(x0, y0, snap(x + cw - gap) - x0, snap(y + ch - gap) - y0)
         }
         cx.fill = dot
+        var n1 = NoiseCache(), n2 = NoiseCache()
         for r in 0..<rows {
             for c in 0..<cols {
                 let i = r * cols + c, x = Double(c) * cw + cw / 2, y = Double(r) * ch + ch / 2
@@ -176,7 +188,7 @@ extension Pond {
                 if !rings.isEmpty, let g = ringAt(x, y) { cx.setAlpha(g.a); cx.text(g.g, x, y); continue }
                 let w = Double(wake[i])
                 if w > 0.03 { cx.setAlpha(min(0.5, w * 1.2)); cx.text(w > 0.25 ? ":" : "·", x, y); continue }
-                let cl = caus(x, y)
+                let cl = causC(x, y, &n1, &n2)
                 if cl > 0.8 { cx.setAlpha((cl - 0.8) * 1.3); cx.text(cl > 0.94 ? "~" : cl > 0.87 ? "-" : "·", x, y); continue }
                 let h = h2i(Int32(c), Int32(r))
                 if h < spark { cx.setAlpha(0.1 + 0.12 * (0.5 + 0.5 * jsin(t * 0.9 + h * 900))); cx.text("·", x, y) }

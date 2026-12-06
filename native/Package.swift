@@ -8,7 +8,9 @@ let package = Package(
     platforms: [.macOS(.v14)],
     products: [.executable(name: "KoiWallpaper", targets: ["KoiApp"])],
     targets: [
-        .target(name: "KoiEngine"),
+        // The engine's hot loops: no bounds or exclusivity checks at run time (the maths is unchanged:
+        // -Ounchecked does not relax floating point).
+        .target(name: "KoiEngine", swiftSettings: [.unsafeFlags(["-Ounchecked", "-enforce-exclusivity=unchecked"])]),
         .target(name: "KoiRender", dependencies: ["KoiEngine"], resources: [.copy("Fonts")]),
         .executableTarget(name: "KoiApp", dependencies: ["KoiEngine", "KoiRender"]),
         .executableTarget(name: "KoiChecks", dependencies: ["KoiEngine", "KoiRender"], path: "Checks", exclude: ["Fixtures"]),

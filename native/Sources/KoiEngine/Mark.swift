@@ -147,8 +147,8 @@ public final class Mark {
                 let px = origin.x + (Double(c) + 0.5) * cw * sx, py = origin.y + (Double(r) + 0.5) * ch * sy
                 let k = pond?.tint(px, py), w = k.map { min(1, $0.3 * 1.15) } ?? 0
                 let l = pond.map { clamp(($0.light(px, py) - 0.72) / 0.28, 0, 1) } ?? 0, L = l * l * (3 - 2 * l)
-                var col: RGB = [0, 0, 0]
-                let kk: [Double]? = k.map { [$0.0, $0.1, $0.2] }
+                var col = RGB(0, 0, 0)
+                let kk: RGB? = k.map { RGB($0.0, $0.1, $0.2) }
                 for j in 0..<3 {
                     let f = from[j]
                     var n = f + (to[j] - f) * x

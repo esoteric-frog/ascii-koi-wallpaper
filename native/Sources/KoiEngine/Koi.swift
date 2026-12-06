@@ -15,9 +15,24 @@ let BODY_END = 0.76
 /// pond.js:57 `hit`: 1 body, 2 fin, 3 eye, 4 ridge, 5 barbel
 public struct Hit { public var kind = 0; public var across = 0.0; public var rs = 1.0; public var ra = 0.0; public init() {} }
 
-// pond.js:59-66 fin: an ellipse leaning back from a root on the body's edge
-@inline(__always) func fin(_ s: Double, _ a: Double, _ rootS: Double, _ angle: Double, _ reach: Double, _ width: Double, _ hit: inout Hit) -> Bool {
-    let ra = halfW(rootS) * 0.85, ca = jcos(angle), sa = jsin(angle)
+/// The trig and root of one fin, which pond.js recomputes on every call; the values are the same each time.
+public struct FinShape {
+    let ra, ca, sa, reach, width: Double
+    init(_ rootS: Double, _ angle: Double, _ reach: Double, _ width: Double) {
+        ra = halfW(rootS) * 0.85; ca = jcos(angle); sa = jsin(angle); self.reach = reach; self.width = width
+    }
+}
+/// The two fins of classify() for one flare value.
+public struct Fins {
+    let pec: FinShape, pel: FinShape, flare: Double
+    public init(flare: Double) {
+        self.flare = flare
+        pec = FinShape(0.2, 0.9 + 0.45 * (flare - 1), 0.07 * flare, 0.038)
+        pel = FinShape(0.47, 0.75, 0.038, 0.019)
+    }
+}
+@inline(__always) func fin(_ s: Double, _ a: Double, _ rootS: Double, _ f: FinShape, _ hit: inout Hit) -> Bool {
+    let ra = f.ra, ca = f.ca, sa = f.sa, reach = f.reach, width = f.width
     let ds = s - rootS, da = a - ra
     let along = ds * ca + da * sa - reach, perp = -ds * sa + da * ca
     if pow(along / reach, 2) + pow(perp / width, 2) > 1 { return false }
@@ -26,13 +41,18 @@ public struct Hit { public var kind = 0; public var across = 0.0; public var rs 
 }
 // pond.js:68-85
 public func classify(_ s: Double, _ a: Double, _ past: Double, _ flare: Double, _ ahead: Double, _ lateral: Double, _ hit: inout Hit) -> Bool {
+    classify(s, a, past, Fins(flare: flare), ahead, lateral, &hit)
+}
+@inline(__always) public func classify(_ s: Double, _ a: Double, _ past: Double, _ fins: Fins, _ ahead: Double, _ lateral: Double, _ hit: inout Hit) -> Bool {
+    let flare = fins.flare
     hit.kind = 0; hit.across = 1; hit.rs = 1; hit.ra = 0
     if ahead > 0 {
         if ahead < 0.05 && abs(lateral - (0.042 + ahead * 0.75)) < 0.015 { hit.kind = 5; return true }
         return false
     }
-    let w = halfW(s)
-    if s <= BODY_END && a <= w {
+    // halfW never exceeds 0.138 (pond.js:53-55), so a point further out skips the pow/sin of halfW;
+    // the answer is the same.
+    if s <= BODY_END && a <= 0.1381, case let w = halfW(s), a <= w {
         hit.across = a / w
         hit.kind = s > 0.056 && s < 0.084 && hit.across > 0.5 && hit.across < 0.78 ? 3 : s > 0.3 && s < 0.6 && hit.across < 0.13 ? 4 : 1
         return true
@@ -41,7 +61,7 @@ public func classify(_ s: Double, _ a: Double, _ past: Double, _ flare: Double, 
         let tw = tailW(s) * flare
         if a <= tw && s <= 0.88 + 0.12 * (a / tw) { hit.kind = 2; hit.rs = 1; hit.ra = (a / tw) * 0.8; return true }
     }
-    return fin(s, a, 0.2, 0.9 + 0.45 * (flare - 1), 0.07 * flare, 0.038, &hit) || fin(s, a, 0.47, 0.75, 0.038, 0.019, &hit)
+    return fin(s, a, 0.2, fins.pec, &hit) || fin(s, a, 0.47, fins.pel, &hit)
 }
 
 public struct Patch: Equatable {

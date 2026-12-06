@@ -42,19 +42,32 @@ import Foundation
     let a = h2(xi + seed * 131, yi), b = h2(xi + 1 + seed * 131, yi), c = h2(xi + seed * 131, yi + 1), d = h2(xi + 1 + seed * 131, yi + 1)
     return lerp(lerp(a, b, u), lerp(c, d, u), v)
 }
-public typealias RGB = [Double]
+/// A colour as three doubles (SIMD: no heap allocation; each lane does the same IEEE operation as the JS array maths).
+/// noise() with its four corner hashes kept for the next call: neighbouring cells usually share a lattice
+/// square, and then the hashes are the same numbers. The result is identical to noise().
+public struct NoiseCache {
+    var xi = Double.nan, yi = Double.nan, a = 0.0, b = 0.0, c = 0.0, d = 0.0
+    public init() {}
+    @inline(__always) public mutating func noise(_ x: Double, _ y: Double, _ seed: Double) -> Double {
+        let xi = x.rounded(.down), yi = y.rounded(.down), u = sstep(0, 1, x - xi), v = sstep(0, 1, y - yi)
+        if xi != self.xi || yi != self.yi {
+            self.xi = xi; self.yi = yi
+            a = h2(xi + seed * 131, yi); b = h2(xi + 1 + seed * 131, yi); c = h2(xi + seed * 131, yi + 1); d = h2(xi + 1 + seed * 131, yi + 1)
+        }
+        return lerp(lerp(a, b, u), lerp(c, d, u), v)
+    }
+}
+public typealias RGB = SIMD3<Double>
 // pond.js:37
 public func rgb(_ hex: String) -> RGB {
     var s = hex.trimmingCharacters(in: .whitespaces)
     if s.hasPrefix("#") { s.removeFirst() }
     let n = s.count == 6 ? Int(s, radix: 16) ?? 0 : 0
-    return [Double(n >> 16), Double((n >> 8) & 255), Double(n & 255)]
+    return RGB(Double(n >> 16), Double((n >> 8) & 255), Double(n & 255))
 }
 // pond.js:38-39
-@inline(__always) public func mixC(_ a: RGB, _ b: RGB, _ k: Double) -> RGB {
-    [a[0] + (b[0] - a[0]) * k, a[1] + (b[1] - a[1]) * k, a[2] + (b[2] - a[2]) * k]
-}
-@inline(__always) public func mul(_ c: RGB, _ k: Double) -> RGB { [c[0] * k, c[1] * k, c[2] * k] }
+@inline(__always) public func mixC(_ a: RGB, _ b: RGB, _ k: Double) -> RGB { a + (b - a) * k }
+@inline(__always) public func mul(_ c: RGB, _ k: Double) -> RGB { c * k }
 // pond.js:40
 @inline(__always) public func pack(_ c: RGB) -> UInt32 {
     @inline(__always) func ch(_ v: Double) -> UInt32 { UInt32(clamp(Double(toInt32(v)), 0, 255)) }

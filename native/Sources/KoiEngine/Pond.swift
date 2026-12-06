@@ -86,9 +86,22 @@ public final class Pond {
     var simT = 0.0
     public var paused = false
     public private(set) var P: Palette
-    var tileRGB: [UInt32] = [], tileA: [Float] = [], glyphRGB: [UInt32] = [], glyphA: [Float] = []
-    var glyphCode: [UInt16] = [], shade: [Float] = [], wake: [Float] = [], wakeTmp: [Float] = []
-    var tintRGB: [UInt32] = [], tintA: [Float] = []
+    // The cell buffers (the typed arrays of pond.js), as raw memory: the hot loops write them per cell,
+    // and Swift arrays on a class would check uniqueness on every write.
+    var nCells = 0
+    var tileRGB = UnsafeMutablePointer<UInt32>.allocate(capacity: 1), tileA = UnsafeMutablePointer<Float>.allocate(capacity: 1)
+    var glyphRGB = UnsafeMutablePointer<UInt32>.allocate(capacity: 1), glyphA = UnsafeMutablePointer<Float>.allocate(capacity: 1)
+    var glyphCode = UnsafeMutablePointer<UInt16>.allocate(capacity: 1), shade = UnsafeMutablePointer<Float>.allocate(capacity: 1)
+    var wake = UnsafeMutablePointer<Float>.allocate(capacity: 1), wakeTmp = UnsafeMutablePointer<Float>.allocate(capacity: 1)
+    var tintRGB = UnsafeMutablePointer<UInt32>.allocate(capacity: 1), tintA = UnsafeMutablePointer<Float>.allocate(capacity: 1)
+    func freeCells() {
+        tileRGB.deallocate(); tileA.deallocate(); glyphRGB.deallocate(); glyphA.deallocate(); glyphCode.deallocate()
+        shade.deallocate(); wake.deallocate(); wakeTmp.deallocate(); tintRGB.deallocate(); tintA.deallocate()
+    }
+    deinit { freeCells() }
+    static func zeros<T: Numeric>(_ n: Int) -> UnsafeMutablePointer<T> {
+        let p = UnsafeMutablePointer<T>.allocate(capacity: max(1, n)); p.initialize(repeating: 0, count: max(1, n)); return p
+    }
     var touched: [Int] = []
     var fish: [Fish] = []
     var rings: [Ring] = [], food: [Pellet] = [], bubbles: [Bubble] = []
@@ -107,6 +120,11 @@ public final class Pond {
         1 - min(1, abs(noise(x / 46 + t * 0.21, y / 46 - t * 0.13, 7) - noise(x / 39 - t * 0.17, y / 52 + t * 0.19, 11)) * 5.5)
     }
 
+    /// caus() with noise corner caches for cells visited in row order (same result).
+    @inline(__always) func causC(_ x: Double, _ y: Double, _ n1: inout NoiseCache, _ n2: inout NoiseCache) -> Double {
+        1 - min(1, abs(n1.noise(x / 46 + t * 0.21, y / 46 - t * 0.13, 7) - n2.noise(x / 39 - t * 0.17, y / 52 + t * 0.19, 11)) * 5.5)
+    }
+
     // pond.js:200-211 (+ colors(), as the page's size() does)
     public func size(_ w: Double, _ h: Double, dpr: Double? = nil) {
         if let d = dpr { self.dpr = d }
@@ -114,11 +132,11 @@ public final class Pond {
         cw = clamp(jsRound(vw / 150), 7, 14); ch = cw + 3; K = 1.85 * clamp(vw / 1000, 0.62, 1)
         cols = Int((vw / cw).rounded(.up)); rows = Int((vh / ch).rounded(.up))
         let n = cols * rows
-        tileRGB = .init(repeating: 0, count: n); tileA = .init(repeating: 0, count: n)
-        glyphRGB = .init(repeating: 0, count: n); glyphA = .init(repeating: 0, count: n)
-        glyphCode = .init(repeating: 0, count: n); shade = .init(repeating: 0, count: n)
-        wake = .init(repeating: 0, count: n); wakeTmp = .init(repeating: 0, count: n)
-        tintRGB = .init(repeating: 0, count: n); tintA = .init(repeating: 0, count: n)
+        freeCells()
+        nCells = n
+        tileRGB = Pond.zeros(n); tileA = Pond.zeros(n); glyphRGB = Pond.zeros(n); glyphA = Pond.zeros(n)
+        glyphCode = Pond.zeros(n); shade = Pond.zeros(n); wake = Pond.zeros(n); wakeTmp = Pond.zeros(n)
+        tintRGB = Pond.zeros(n); tintA = Pond.zeros(n)
         touched.removeAll(keepingCapacity: true)
     }
     public func setWater(_ w: Water) { P = Palette(w) }
@@ -248,8 +266,7 @@ public final class Pond {
             }
         }
         let fade = exp(-dt * 1.4)
-        wake.withUnsafeBufferPointer { W in
-            wakeTmp.withUnsafeMutableBufferPointer { T in
+        do { let W = wake, T = wakeTmp
                 for r in 0..<rows {
                     for c in 0..<cols {
                         let i = r * cols + c, w = Double(W[i])
@@ -257,7 +274,6 @@ public final class Pond {
                         T[i] = Float((w * 0.84 + n * 0.04) * fade)
                     }
                 }
-            }
         }
         swap(&wake, &wakeTmp)
     }
@@ -339,7 +355,7 @@ public final class Pond {
     public func reset() {
         fish = (0..<MOST).map { Fish($0) }
         rings.removeAll(); food.removeAll(); bubbles.removeAll()
-        for i in wake.indices { wake[i] = 0; wakeTmp[i] = 0 }
+        for i in 0..<nCells { wake[i] = 0; wakeTmp[i] = 0 }
         t = 0
         let n = count()
         for (i, f) in fish.enumerated() { f.seen = i < n ? 1 : 0 }
