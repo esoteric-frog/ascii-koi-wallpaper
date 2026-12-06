@@ -6,6 +6,7 @@ The live loop never runs (KOI_HIDDEN = true); every frame comes from pond.seek(T
 
   "$HOME/BidFlow Transfer/bidflow-LIVE-SOURCE/venv/bin/python" native/tools/record_fixtures.py [--shots]
 """
+import base64
 import functools
 import http.server
 import json
@@ -53,6 +54,8 @@ SCENES = {
 PLAN = [(s, z, w) for z in SIZES for s in SCENES for w in ["pond"]] + \
        [(s, z, w) for z in SIZES for s in ["still", "feed"] for w in ["black", "light"]]
 
+PNG_FRAMES = {("still", 30), ("feed", 11)}
+
 FRAME = r"""
 (T) => {
   window.__calls.length = 0;
@@ -85,9 +88,11 @@ def record(browser, scene, size, water, shots):
         page.evaluate("([at, x, y]) => window.AsciiKoi.pond.at(at, () => window.AsciiKoi.pond.feed(x, y))", [at, x, y])
     for T in times:
         fr = page.evaluate(FRAME, T)
-        if shots:
-            fr["shot"] = f"shot-{scene}-{size}-{water}-{T}.png"
-            page.screenshot(path=str(FIX / "shots" / fr["shot"]))
+        if shots and (scene, T) in PNG_FRAMES:
+            # the pond canvas's own pixels (no page compositing), lossless
+            fr["png"] = f"canvas-{scene}-{size}-{water}-{T}.png"
+            url = page.evaluate("() => document.getElementById('pond').toDataURL('image/png')")
+            (FIX / "shots" / fr["png"]).write_bytes(base64.b64decode(url.split(",", 1)[1]))
         out["frames"].append(fr)
     ctx.close()
     return out
