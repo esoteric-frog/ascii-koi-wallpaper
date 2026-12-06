@@ -21,7 +21,7 @@ final class App: NSObject, NSApplicationDelegate {
     /// Seconds a click keeps the fish swimming; 0 = until windows cover the desktop.
     var swim: Int { prefs.integer(forKey: "swim") }
     var swimUntil = Date.distantPast
-    var fps: Int { prefs.integer(forKey: "fps") > 0 ? prefs.integer(forKey: "fps") : 60 }
+    var fps: Int { prefs.integer(forKey: "fps") > 0 ? prefs.integer(forKey: "fps") : 30 }
     var still: Bool { prefs.bool(forKey: "still") }
     var water: String { waters.contains(prefs.string(forKey: "water") ?? "") ? prefs.string(forKey: "water")! : "pond" }
 

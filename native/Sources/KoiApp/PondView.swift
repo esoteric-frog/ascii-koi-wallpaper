@@ -40,7 +40,7 @@ final class PondView: NSView {
     var covered = false { didSet { if covered != oldValue { covered ? sleep() : resume() } } }
     var still = false { didSet { if !still { resume() } } }
     var swim = 0.0
-    var fps = 60 { didSet { link?.preferredFrameRateRange = CAFrameRateRange(minimum: Float(fps), maximum: Float(fps), preferred: Float(fps)) } }
+    var fps = 30 { didSet { link?.preferredFrameRateRange = CAFrameRateRange(minimum: Float(fps), maximum: Float(fps), preferred: Float(fps)) } }
     var onFrame: (() -> Void)?
 
     /// Canvas pixels per point. Default 1, as the WebKit app (KOI_DPR=1): the classic soft look.
