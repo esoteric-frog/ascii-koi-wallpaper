@@ -73,7 +73,7 @@ public final class GPUPond {
     }
 
     /// Encodes the whole pond frame (water, shadows, tiles, glyphs, food) into `target`.
-    public func encode(_ pond: Pond, dim: Box?, into target: MTLTexture, commandBuffer cb: MTLCommandBuffer) {
+    public func encode(_ pond: Pond, dim: Box?, into target: MTLTexture, commandBuffer cb: MTLCommandBuffer, layers: [Renderer.Layer] = []) {
         if pond.cellCount != nCells { resize(pond.cellCount) }
         guard let cells, let mask else { return }
         let f = pond.gpuFrame(dim: dim)
@@ -138,6 +138,7 @@ public final class GPUPond {
             r.atlas.upload()
             r.encodeQuads(re, target: target)
         }
+        r.encodeLayers(layers, re, target: target) // the clock, day, glow and date, in the same pass
         re.endEncoding()
         // the marks read the koi tint of this frame from the next frame on
         pond.tintSource = (UnsafePointer(set.tintRGB.contents().bindMemory(to: UInt32.self, capacity: nCells)),

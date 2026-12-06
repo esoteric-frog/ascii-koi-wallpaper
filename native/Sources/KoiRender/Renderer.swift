@@ -69,6 +69,15 @@ public final class Renderer {
         t.replace(region: MTLRegionMake2D(0, 0, width, height), mipmapLevel: 0, withBytes: p, bytesPerRow: width * 4)
         return t
     }
+    /// Refills a texture made by makeImage(width:height:rgba:) with new straight-alpha bytes.
+    public func fill(_ t: MTLTexture, rgba: [UInt8]) {
+        var p = rgba
+        for i in stride(from: 0, to: p.count, by: 4) {
+            let a = Int(p[i + 3])
+            for c in 0..<3 { p[i + c] = UInt8((Int(p[i + c]) * a + 127) / 255) }
+        }
+        t.replace(region: MTLRegionMake2D(0, 0, t.width, t.height), mipmapLevel: 0, withBytes: p, bytesPerRow: t.width * 4)
+    }
     /// A texture from a CGImage-style premultiplied RGBA buffer.
     public func makeImage(width: Int, height: Int, premultiplied p: [UInt8]) -> MTLTexture {
         let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba8Unorm, width: max(1, width), height: max(1, height), mipmapped: false)
@@ -146,6 +155,13 @@ public final class Renderer {
         pass.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 0)
         pass.colorAttachments[0].storeAction = .store
         let enc = cb.makeRenderCommandEncoder(descriptor: pass)!
+        encodeLayers(layers, enc, target: target)
+        enc.endEncoding()
+    }
+
+    /// The layer draws of `composite`, into an encoder that is already open on `target`.
+    public func encodeLayers(_ layers: [Layer], _ enc: MTLRenderCommandEncoder, target: MTLTexture) {
+        if layers.isEmpty { return }
         enc.setRenderPipelineState(blit)
         var size = SIMD2<Float>(Float(target.width), Float(target.height))
         for l in layers {
@@ -158,7 +174,6 @@ public final class Renderer {
             enc.setFragmentSamplerState(linear, index: 0)
             enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
         }
-        enc.endEncoding()
     }
 
     public func makeCommandBuffer() -> MTLCommandBuffer { queue.makeCommandBuffer()! }

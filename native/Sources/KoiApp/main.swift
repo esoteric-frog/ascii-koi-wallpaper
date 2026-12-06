@@ -205,7 +205,7 @@ final class App: NSObject, NSApplicationDelegate {
             let on = !locked && desktopShows(sc, rects)
             if shown[sc.localizedName] != on {
                 shown[sc.localizedName] = on
-                v.covered = !on
+                v.covered = ProcessInfo.processInfo.environment["KOI_FORCE"] != nil ? false : !on
                 log("\(sc.localizedName) playing=\(on)")
                 // a swim ends when its screen is covered; keep fast checks while any screen still shows
                 if !on && swim == 0 && !shown.values.contains(true) { swimUntil = .distantPast }

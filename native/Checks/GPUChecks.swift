@@ -165,3 +165,29 @@ func registerGPUTime() {
         print(String(format: "    empty frame (wait each 8), both screens: %.3f ms CPU = %.2f%% at 60 fps", (cpu() - c0) / Double(n) * 1000, (cpu() - c0) / Double(n) * 6000))
     }
 }
+
+/// The clock layers drawn inside the pond pass must equal the old separate composite pass.
+func registerLayerMerge() {
+    check("gpu.layers-in-pass") {
+        guard let r = Renderer() else { expect(false, "no Metal"); return }
+        let gp = GPUPond(renderer: r)
+        let pond = Pond(width: 1680, height: 1050, dpr: 1, water: Water.named("pond"))
+        pond.seek(7.5)
+        var px = [UInt8](repeating: 0, count: 64 * 32 * 4)
+        for i in 0..<(64 * 32) { px[i * 4] = UInt8(i % 256); px[i * 4 + 1] = 200; px[i * 4 + 2] = 40; px[i * 4 + 3] = UInt8((i * 7) % 256) }
+        let img = r.makeImage(width: 64, height: 32, rgba: px)
+        let layers = [Renderer.Layer(texture: img, rect: CGRect(x: 600, y: 400, width: 300, height: 150)), Renderer.Layer(texture: img, rect: CGRect(x: 610.5, y: 420, width: 64, height: 32))]
+        let a = r.makeTarget(width: 1680, height: 1050), b = r.makeTarget(width: 1680, height: 1050)
+        let c1 = r.makeCommandBuffer(); gp.encode(pond, dim: nil, into: a, commandBuffer: c1, layers: layers); c1.commit(); c1.waitUntilCompleted()
+        let c2 = r.makeCommandBuffer(); gp.encode(pond, dim: nil, into: b, commandBuffer: c2); r.composite(layers, into: b, commandBuffer: c2, load: true); c2.commit(); c2.waitUntilCompleted()
+        let pa = r.read(a), pb = r.read(b)
+        var diff = 0, inked = 0
+        for i in 0..<(1680 * 1050) {
+            if pa[i * 4] != pb[i * 4] || pa[i * 4 + 1] != pb[i * 4 + 1] || pa[i * 4 + 2] != pb[i * 4 + 2] { diff += 1 }
+            if i % 1680 >= 600 && i % 1680 < 900 && i / 1680 >= 400 && i / 1680 < 550 && pa[i * 4 + 1] > 150 { inked += 1 }
+        }
+        print("    pixels different: \(diff), layer pixels seen: \(inked)")
+        expect(inked > 1000, "the layer was not drawn")
+        expect(diff == 0, "\(diff) pixels differ")
+    }
+}

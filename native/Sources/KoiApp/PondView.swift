@@ -12,6 +12,8 @@ final class PondView: NSView {
     let gpu: GPUPond
     /// `defaults write local.koi-wallpaper exact -bool true`: draw with the exact CPU engine (much more CPU)
     let exact = UserDefaults.standard.bool(forKey: "exact")
+    /// `defaults write local.koi-wallpaper noClock -bool true`: the pond only, no clock, day or date
+    let noClock = UserDefaults.standard.bool(forKey: "noClock")
     let metal = CAMetalLayer()
     var pond: Pond
     var water: Water
@@ -20,6 +22,8 @@ final class PondView: NSView {
     var dateText = "", dateTex: MTLTexture?
     var titleTex: MTLTexture?, tagTex: MTLTexture?, titleGlow: MTLTexture?, tagGlow: MTLTexture?
     var glowBig: [MTLTexture] = []
+    /// the last glow pixels per mark: the blur runs again only when they change
+    var lastGlow: [[UInt8]] = [], glowSmall: [MTLTexture] = [], glowChanged = true
     /// three standard deviations of the 14 px CSS blur, in device px
     var glowPad: Int { Int((3 * 14 * scale).rounded(.up)) }
     var current = (title: "", tag: "", date: "")
@@ -102,7 +106,7 @@ final class PondView: NSView {
         metal.drawableSize = CGSize(width: bounds.width * s, height: bounds.height * s)
         pond.size(bounds.width, bounds.height, dpr: s)
         buildWords()
-        glowBig = []
+        glowBig = []; glowChanged = true
         dirty = true
     }
 
@@ -198,12 +202,12 @@ final class PondView: NSView {
         dirty = false
         let s = scale
         let cb = renderer.makeCommandBuffer()
-        if marksToo || titleTex == nil { drawMarks(now, lay, cb) }
-        if exact {
-            renderer.draw(pond.render(dim: lay.box), scale: s, into: drawable.texture, clear: MTLClearColor(red: 0, green: 0, blue: 0, alpha: 1), commit: false, commandBuffer: cb)
-        } else {
-            gpu.encode(pond, dim: lay.box, into: drawable.texture, commandBuffer: cb)
+        if noClock && s == s.rounded() {
+            gpu.encode(pond, dim: nil, into: drawable.texture, commandBuffer: cb)
+            cb.present(drawable); cb.commit()
+            return
         }
+        if marksToo || titleTex == nil { drawMarks(now, lay, cb) }
         var layers: [Renderer.Layer] = []
         func rect(_ x: Double, _ y: Double, _ w: Double, _ h: Double) -> CGRect { CGRect(x: x * s, y: y * s, width: w * s, height: h * s) }
         // glow under the letters (z-index -1 inside the box), then the marks, then the date
@@ -216,7 +220,12 @@ final class PondView: NSView {
         if let t = titleTex { layers.append(.init(texture: t, rect: rect(lay.title.x, lay.title.y, title.size.w, title.size.h))) }
         if let t = tagTex { layers.append(.init(texture: t, rect: rect(lay.tag.x, lay.tag.y, dayMark.size.w, dayMark.size.h))) }
         if let d = dateTex { layers.append(.init(texture: d, rect: CGRect(x: (lay.date.x * s).rounded(), y: (lay.date.y * s).rounded(), width: Double(d.width), height: Double(d.height)))) }
-        renderer.composite(layers, into: drawable.texture, commandBuffer: cb, load: true)
+        if exact || s != s.rounded() { // the GPU glyph table needs whole-pixel cell origins (scale 1, 2, 3)
+            renderer.draw(pond.render(dim: lay.box), scale: s, into: drawable.texture, clear: MTLClearColor(red: 0, green: 0, blue: 0, alpha: 1), commit: false, commandBuffer: cb)
+            renderer.composite(layers, into: drawable.texture, commandBuffer: cb, load: true)
+        } else {
+            gpu.encode(pond, dim: lay.box, into: drawable.texture, commandBuffer: cb, layers: layers)
+        }
         cb.present(drawable)
         cb.commit()
     }
@@ -231,10 +240,23 @@ final class PondView: NSView {
             if tex == nil || tex!.width != w || tex!.height != h { tex = renderer.makeTarget(width: w, height: h) }
             renderer.draw(ops, scale: s, into: tex!, commit: false, commandBuffer: cb)
             if which == 0 { titleTex = tex } else { tagTex = tex }
-            if let G { glows.append(renderer.makeImage(width: m.cols, height: m.rows, rgba: G)) }
+            if let G {
+                if which >= lastGlow.count { lastGlow.append([]) }
+                if G != lastGlow[which] { lastGlow[which] = G; glowChanged = true }
+                if which >= glowSmall.count || glowSmall[which].width != m.cols || glowSmall[which].height != m.rows {
+                    let t = renderer.makeImage(width: m.cols, height: m.rows, rgba: G)
+                    if which >= glowSmall.count { glowSmall.append(t) } else { glowSmall[which] = t }
+                    glowChanged = true
+                } else if glowChanged {
+                    renderer.fill(glowSmall[which], rgba: G)
+                }
+                glows.append(glowSmall[which])
+            }
         }
         // CSS: the cols x rows glow canvas is stretched (smoothly) over the mark, then blur(14px), times --title-glow is in G
-        if glows.count == 2 {
+        let rebuild = glowChanged
+        glowChanged = false
+        if glows.count == 2 && (rebuild || glowBig.count != 4) {
             let pad = glowPad
             if glowBig.count != 4 || glowBig[0].width != titleTex!.width + 2 * pad || glowBig[1].width != tagTex!.width + 2 * pad {
                 glowBig = (0..<2).flatMap { _ in [titleTex!, tagTex!].map { renderer.makeTarget(width: $0.width + 2 * pad, height: $0.height + 2 * pad) } }

@@ -1,1 +1,1 @@
-func registerAll() { registerFonts(); registerMath(); registerKoi(); registerRaster(); registerMark(); registerBench(); registerPixel(); registerMetalBench(); registerGPU(); registerGPUBench(); registerFloorBench(); registerPartsBench(); registerGPUTime() }
+func registerAll() { registerFonts(); registerMath(); registerKoi(); registerRaster(); registerMark(); registerBench(); registerPixel(); registerMetalBench(); registerGPU(); registerGPUBench(); registerFloorBench(); registerPartsBench(); registerGPUTime(); registerLayerMerge() }
