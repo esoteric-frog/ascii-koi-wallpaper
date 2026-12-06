@@ -21,7 +21,7 @@ final class App: NSObject, NSApplicationDelegate {
     /// Seconds a click keeps the fish swimming; 0 = until windows cover the desktop.
     var swim: Int { prefs.integer(forKey: "swim") }
     var swimUntil = Date.distantPast
-    var fps: Int { prefs.integer(forKey: "fps") > 0 ? prefs.integer(forKey: "fps") : 20 }
+    var fps: Int { prefs.integer(forKey: "fps") > 0 ? prefs.integer(forKey: "fps") : 60 }
     var still: Bool { prefs.bool(forKey: "still") }
     var water: String { waters.contains(prefs.string(forKey: "water") ?? "") ? prefs.string(forKey: "water")! : "pond" }
 
@@ -121,7 +121,7 @@ final class App: NSObject, NSApplicationDelegate {
             m.items.last!.representedObject = n
         }
         m.addItem(.separator())
-        for (label, f) in [("Motion: 10 fps", 10), ("Motion: 20 fps", 20), ("Motion: 30 fps", 30)] {
+        for (label, f) in [("Motion: 15 fps", 15), ("Motion: 30 fps", 30), ("Motion: 60 fps", 60)] {
             add(label, #selector(pickFps(_:)), f == fps)
             m.items.last!.representedObject = f
         }

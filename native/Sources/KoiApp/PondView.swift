@@ -9,6 +9,9 @@ import QuartzCore
 /// while covered or still, and a feed, a wake or an uncover starts it again.
 final class PondView: NSView {
     let renderer: Renderer
+    let gpu: GPUPond
+    /// `defaults write local.koi-wallpaper exact -bool true`: draw with the exact CPU engine (much more CPU)
+    let exact = UserDefaults.standard.bool(forKey: "exact")
     let metal = CAMetalLayer()
     var pond: Pond
     var water: Water
@@ -32,7 +35,7 @@ final class PondView: NSView {
     var covered = false { didSet { if covered != oldValue { covered ? sleep() : resume() } } }
     var still = false { didSet { if !still { resume() } } }
     var swim = 0.0
-    var fps = 20 { didSet { link?.preferredFrameRateRange = CAFrameRateRange(minimum: Float(fps), maximum: Float(fps), preferred: Float(fps)) } }
+    var fps = 60 { didSet { link?.preferredFrameRateRange = CAFrameRateRange(minimum: Float(fps), maximum: Float(fps), preferred: Float(fps)) } }
     var onFrame: (() -> Void)?
 
     /// Canvas pixels per point. Default 1, as the WebKit app (KOI_DPR=1): the classic soft look.
@@ -42,6 +45,7 @@ final class PondView: NSView {
 
     init(frame: NSRect, water: Water, scale: Double) {
         renderer = Renderer()!
+        gpu = GPUPond(renderer: renderer)
         self.water = water
         pond = Pond(width: frame.width, height: frame.height, dpr: scale, water: water)
         super.init(frame: frame)
@@ -62,12 +66,12 @@ final class PondView: NSView {
 
     // MARK: words (app.js:53-112)
 
+    static let timeF: DateFormatter = { let f = DateFormatter(); f.locale = Locale(identifier: "en_GB"); f.dateFormat = "HH:mm"; return f }()
+    static let dayF: DateFormatter = { let f = DateFormatter(); f.locale = Locale(identifier: "en_GB"); f.dateFormat = "EEEE"; return f }()
+    var wordsMinute = -1.0
     func words() -> (title: String, tag: String, date: String) {
-        let now = Date(), f = DateFormatter()
-        f.locale = Locale(identifier: "en_GB")
-        f.dateFormat = "HH:mm"; let t = f.string(from: now)
-        f.dateFormat = "EEEE"; let d = f.string(from: now)
-        return (t, d, DateLine.text(now))
+        let now = Date()
+        return (PondView.timeF.string(from: now), PondView.dayF.string(from: now), DateLine.text(now))
     }
 
     func buildWords() {
@@ -160,6 +164,10 @@ final class PondView: NSView {
 
     /// Rebuilds the words when the minute or the day changed. True if they did.
     func checkWords() -> Bool {
+        // the words can only change when the minute does (or the time zone, which redraws on wake)
+        let minute = (Date().timeIntervalSince1970 / 60).rounded(.down)
+        if minute == wordsMinute { return false }
+        wordsMinute = minute
         let w = words()
         if w != current { current = w; buildWords(); return true }
         return false
@@ -189,10 +197,13 @@ final class PondView: NSView {
         guard let lay = layout, let drawable = metal.nextDrawable() else { return }
         dirty = false
         let s = scale
-        let list = pond.render(dim: lay.box)
         let cb = renderer.makeCommandBuffer()
         if marksToo || titleTex == nil { drawMarks(now, lay, cb) }
-        renderer.draw(list, scale: s, into: drawable.texture, clear: MTLClearColor(red: 0, green: 0, blue: 0, alpha: 1), commit: false, commandBuffer: cb)
+        if exact {
+            renderer.draw(pond.render(dim: lay.box), scale: s, into: drawable.texture, clear: MTLClearColor(red: 0, green: 0, blue: 0, alpha: 1), commit: false, commandBuffer: cb)
+        } else {
+            gpu.encode(pond, dim: lay.box, into: drawable.texture, commandBuffer: cb)
+        }
         var layers: [Renderer.Layer] = []
         func rect(_ x: Double, _ y: Double, _ w: Double, _ h: Double) -> CGRect { CGRect(x: x * s, y: y * s, width: w * s, height: h * s) }
         // glow under the letters (z-index -1 inside the box), then the marks, then the date

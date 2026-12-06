@@ -249,23 +249,43 @@ final class Atlas {
         return (asc - (asc + desc) / 2).rounded(.down)
     }
 
+    /// Fast cache in front of `map`: (glyph scalar, font id, scale, x phase, brightness) packed in one Int.
+    var fontIds: [String: Int] = [:], fontNames: [String] = [], lastFont = "", lastFontId = 0
+    var fast: [Int: (adv: Double, shift: Double, e: Entry?)] = [:]
+    var fastMeta: [Int: (adv: Double, shift: Double)] = [:]
+
     func place(_ g: String, font: String, scale s: Double, x: Double, y: Double, rgb: UInt32) -> (rect: SIMD4<Float>, uv: SIMD4<Float>)? {
-        var m = metrics[font] ?? ([:], baselineShift(font))
-        let adv: Double
-        if let a = m.adv[g] { adv = a } else { adv = GlyphRaster.advance(g, font: font); m.adv[g] = adv; metrics[font] = m }
+        if font != lastFont {
+            if let id = fontIds[font] { lastFontId = id } else { lastFontId = fontNames.count; fontIds[font] = lastFontId; fontNames.append(font) }
+            lastFont = font
+        }
+        let scalar = Int(g.unicodeScalars.first!.value)
+        let metaKey = scalar << 8 | lastFontId
+        let meta: (adv: Double, shift: Double)
+        if let m = fastMeta[metaKey] { meta = m } else {
+            var m = metrics[font] ?? ([:], baselineShift(font))
+            let a = m.adv[g] ?? GlyphRaster.advance(g, font: font)
+            m.adv[g] = a; metrics[font] = m
+            meta = (a, m.shift); fastMeta[metaKey] = meta
+        }
         // textAlign center: the origin is half an advance left of x; x keeps a quarter-pixel phase
-        let ox = x - adv * s / 2, oy = (y + m.shift * s).rounded(.up)
+        let ox = x - meta.adv * s / 2, oy = (y + meta.shift * s).rounded(.up)
         let fx = ox.rounded(.down)
         var px = Int(((ox - fx) * 4).rounded())
         var bx = fx
         if px == 4 { px = 0; bx += 1 }
         // the text's brightness in 8 steps (font smoothing thickens light text more than dark)
         let r8: Double = Double((rgb >> 16) & 255), g8: Double = Double((rgb >> 8) & 255), b8: Double = Double(rgb & 255)
-        let y: Double = (r8 * 0.2126 + g8 * 0.7152 + b8 * 0.0722) / 255
-        let lum = Int(y * 7 + 0.5)
-        let key = Key(g: g, font: font, scale: s, px: px, py: 0, lum: lum)
+        let yl: Double = (r8 * 0.2126 + g8 * 0.7152 + b8 * 0.0722) / 255
+        let lum = Int(yl * 7 + 0.5)
+        let sKey = Int(s * 4)
+        let fk = ((metaKey << 6 | sKey) << 2 | px) << 3 | lum
         let e: Entry
-        if let found = map[key] { e = found } else { guard let made = make(key) else { return nil }; e = made }
+        if let found = fast[fk]?.e { e = found } else {
+            let key = Key(g: g, font: font, scale: s, px: px, py: 0, lum: lum)
+            if let found = map[key] { e = found } else { guard let made = make(key) else { return nil }; e = made }
+            fast[fk] = (meta.adv, meta.shift, e)
+        }
         let rx = Float(bx) - Float(e.ox), ry = Float(oy) - Float(e.oy)
         return (SIMD4(rx, ry, Float(e.w), Float(e.h)), SIMD4(Float(e.x), Float(e.y), Float(e.w), Float(e.h)))
     }

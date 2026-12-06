@@ -103,6 +103,8 @@ public final class Pond {
         let p = UnsafeMutablePointer<T>.allocate(capacity: max(1, n)); p.initialize(repeating: 0, count: max(1, n)); return p
     }
     var touched: [Int] = []
+    /// When the GPU draws the cells, it also writes the tint; the marks read it from here (nCells long).
+    public var tintSource: (UnsafePointer<UInt32>, UnsafePointer<Float>)?
     var fish: [Fish] = []
     var rings: [Ring] = [], food: [Pellet] = [], bubbles: [Bubble] = []
     var plan: [(at: Double, fn: () -> Void)] = []
@@ -138,6 +140,7 @@ public final class Pond {
         glyphCode = Pond.zeros(n); shade = Pond.zeros(n); wake = Pond.zeros(n); wakeTmp = Pond.zeros(n)
         tintRGB = Pond.zeros(n); tintA = Pond.zeros(n)
         touched.removeAll(keepingCapacity: true)
+        tintSource = nil
     }
     public func setWater(_ w: Water) { P = Palette(w) }
 
@@ -384,9 +387,10 @@ public final class Pond {
         let c = Int((x / cw).rounded(.down)), r = Int((y / ch).rounded(.down))
         if c < 0 || r < 0 || c >= cols || r >= rows { return nil }
         let i = r * cols + c
-        if !(tintA[i] > 0) { return nil }
-        let n = tintRGB[i]
-        return (Double(n >> 16), Double((n >> 8) & 255), Double(n & 255), Double(tintA[i]))
+        let (rgbs, alphas) = tintSource ?? (UnsafePointer(tintRGB), UnsafePointer(tintA))
+        if !(alphas[i] > 0) { return nil }
+        let n = rgbs[i]
+        return (Double(n >> 16), Double((n >> 8) & 255), Double(n & 255), Double(alphas[i]))
     }
     /// pond.js:920 The water's light at (x, y), 0 to 1.
     public func light(_ x: Double, _ y: Double) -> Double { caus(x, y) }
