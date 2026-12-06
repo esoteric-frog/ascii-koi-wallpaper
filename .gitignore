@@ -3,3 +3,6 @@ Koi Wallpaper.app/
 .superpowers/
 native/.build/
 .DS_Store
+native/Checks/Fixtures/pond-*.json
+native/Checks/Fixtures/mark-*.json
+native/Checks/Fixtures/shots/
