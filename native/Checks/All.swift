@@ -1,1 +1,1 @@
-func registerAll() {}
+func registerAll() { registerFonts() }
