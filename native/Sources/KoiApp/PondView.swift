@@ -130,6 +130,8 @@ final class PondView: NSView {
 
     func resume() {
         guard !covered, window != nil else { return }
+        // minutes may have passed while covered or locked (no minute timer runs then)
+        if layout != nil, checkWords() { dirty = true }
         minuteTimer?.invalidate(); minuteTimer = nil
         if link == nil {
             let l = displayLink(target: self, selector: #selector(tick(_:)))
