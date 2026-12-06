@@ -6,15 +6,23 @@ The live loop never runs (KOI_HIDDEN = true); every frame comes from pond.seek(T
 
   "$HOME/BidFlow Transfer/bidflow-LIVE-SOURCE/venv/bin/python" native/tools/record_fixtures.py [--shots]
 """
+import functools
+import http.server
 import json
 import sys
+import threading
 from pathlib import Path
 
 from playwright.sync_api import sync_playwright
 
 ROOT = Path(__file__).resolve().parents[2]
 FIX = ROOT / "native/Checks/Fixtures"
-PAGE = (ROOT / "src/index.html").as_uri()
+# Served over local HTTP: from file:// WebKit refuses the web fonts (NetworkError) and draws the clock in a
+# fallback face. The app inlines the fonts, so http is the faithful setup.
+_srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(http.server.SimpleHTTPRequestHandler, directory=str(ROOT / "src")))
+_srv.RequestHandlerClass.log_message = lambda *a: None
+threading.Thread(target=_srv.serve_forever, daemon=True).start()
+PAGE = f"http://127.0.0.1:{_srv.server_address[1]}/index.html"
 
 INIT = r"""
 window.KOI_HIDDEN = true;

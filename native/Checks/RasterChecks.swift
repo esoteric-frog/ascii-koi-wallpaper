@@ -6,7 +6,8 @@ func recordedOp(_ c: J) -> DrawOp {
     var hex = c[7].str; if hex.hasPrefix("#") { hex.removeFirst() }
     let rgb = UInt32(hex, radix: 16) ?? 0xdeadbeef
     if c[0].str == "fillRect" { return .rect(x: c[2].d, y: c[3].d, w: c[4].d, h: c[5].d, alpha: c[6].d, rgb: rgb) }
-    let font = c[8].str.components(separatedBy: " \"").first ?? ""
+    var font = c[8].str.components(separatedBy: " \"").first ?? ""
+    if font.hasPrefix("bold ") { font = "700 " + font.dropFirst(5) }
     return .text(glyph: c[1].str, x: c[2].d, y: c[3].d, alpha: c[6].d, rgb: rgb, font: font)
 }
 
