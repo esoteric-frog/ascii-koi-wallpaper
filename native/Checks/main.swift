@@ -10,6 +10,7 @@ func expect(_ ok: Bool, _ msg: @autoclosure () -> String = "", file: String = #f
 }
 let fixtures = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("Fixtures")
 
+setvbuf(stdout, nil, _IOLBF, 0)
 registerSmoke()
 registerAll()
 

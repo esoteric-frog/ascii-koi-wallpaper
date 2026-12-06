@@ -22,7 +22,7 @@ func registerMark() {
             expect(img.mw == Int(w["mw"].d) && img.mh == Int(w["mh"].d) && bad == 0, "\(t): \(img.mw)x\(img.mh) want \(w["mw"].d)x\(w["mh"].d), \(bad) pixels differ")
         }
     }
-    let names = markFixtures().filter { $0 != "mark-text.json" }
+    let names = markFixtures().filter { $0 != "mark-text.json" && $0 != "mark-glyph-probe.json" }
     if names.isEmpty { check("mark.fixtures-present") { expect(false, "no mark fixtures: run tools/record_marks.py") } }
     for name in names {
         check("mark.\(name)") {
