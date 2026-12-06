@@ -61,3 +61,19 @@ func registerPixel() {
         }
     }
 }
+
+/// CPU per frame of the whole draw path (engine + Metal), as % of one core at 15 and 20 fps, both screens at 1x.
+func registerMetalBench() {
+    check("bench.metal") {
+        guard let r = Renderer() else { expect(false, "no Metal"); return }
+        func cpu() -> Double { var u = rusage(); getrusage(RUSAGE_SELF, &u); return Double(u.ru_utime.tv_sec + u.ru_stime.tv_sec) + Double(u.ru_utime.tv_usec + u.ru_stime.tv_usec) / 1e6 }
+        let ponds = [Pond(width: 1680, height: 1050, dpr: 1, water: Water.named("black")), Pond(width: 3440, height: 1440, dpr: 1, water: Water.named("black"))]
+        let targets = [r.makeTarget(width: 1680, height: 1050), r.makeTarget(width: 3440, height: 1440)]
+        let box = Box(left: 600, top: 350, right: 1080, bottom: 700)
+        for (p, t) in zip(ponds, targets) { for _ in 0..<30 { p.advance(1.0 / 20); r.draw(p.render(dim: box), scale: 1, into: t).waitUntilCompleted() } }
+        let n = 300, c0 = cpu()
+        for _ in 0..<n { for (p, t) in zip(ponds, targets) { p.advance(1.0 / 20); r.draw(p.render(dim: box), scale: 1, into: t).waitUntilCompleted() } }
+        let per = (cpu() - c0) / Double(n)
+        print(String(format: "    both screens: %.2f ms CPU per frame = %.1f%% of one core at 15 fps, %.1f%% at 20 fps", per * 1000, per * 15 * 100, per * 20 * 100))
+    }
+}
