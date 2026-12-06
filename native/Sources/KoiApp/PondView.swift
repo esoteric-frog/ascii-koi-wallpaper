@@ -17,6 +17,8 @@ final class PondView: NSView {
     var dateText = "", dateTex: MTLTexture?
     var titleTex: MTLTexture?, tagTex: MTLTexture?, titleGlow: MTLTexture?, tagGlow: MTLTexture?
     var glowBig: [MTLTexture] = []
+    /// three standard deviations of the 14 px CSS blur, in device px
+    var glowPad: Int { Int((3 * 14 * scale).rounded(.up)) }
     var current = (title: "", tag: "", date: "")
     var lastWords = 0.0
     var link: CADisplayLink?
@@ -33,7 +35,10 @@ final class PondView: NSView {
     var fps = 20 { didSet { link?.preferredFrameRateRange = CAFrameRateRange(minimum: Float(fps), maximum: Float(fps), preferred: Float(fps)) } }
     var onFrame: (() -> Void)?
 
-    var scale: Double { Double(window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2) }
+    /// Canvas pixels per point. Default 1, as the WebKit app (KOI_DPR=1): the classic soft look.
+    /// `defaults write local.koi-wallpaper dpr 2` gives the sharper retina pond.
+    static var prefScale: Double { let p = UserDefaults.standard.double(forKey: "dpr"); return p > 0 ? p : 1 }
+    var scale: Double { PondView.prefScale }
 
     init(frame: NSRect, water: Water, scale: Double) {
         renderer = Renderer()!
@@ -99,7 +104,6 @@ final class PondView: NSView {
 
     override func setFrameSize(_ newSize: NSSize) {
         let changed = newSize != frame.size
-        trace("setFrameSize \(newSize) changed=\(changed)")
         super.setFrameSize(newSize)
         if changed && link != nil || changed && pond.vw != 0 { sizeToBounds(); wake(3) }
     }
@@ -115,8 +119,7 @@ final class PondView: NSView {
 
     var awake: Bool { !still || CACurrentMediaTime() < wakeUntil }
 
-    func trace(_ s: String) { if ProcessInfo.processInfo.environment["KOI_FPS"] != nil { print("trace \(s) still=\(still) covered=\(covered) wakeUntil=\(wakeUntil - CACurrentMediaTime())"); fflush(stdout) } }
-    func wake(_ seconds: Double) { trace("wake \(seconds)"); wakeUntil = max(wakeUntil, CACurrentMediaTime() + seconds); resume() }
+    func wake(_ seconds: Double) { wakeUntil = max(wakeUntil, CACurrentMediaTime() + seconds); resume() }
 
     /// app.js feedAt + pond.js feed: a click wakes the pond for `swim` seconds (0 = until covered).
     func feed(_ x: Double, _ y: Double) {
@@ -126,7 +129,6 @@ final class PondView: NSView {
     }
 
     func resume() {
-        trace("resume")
         guard !covered, window != nil else { return }
         minuteTimer?.invalidate(); minuteTimer = nil
         if link == nil {
@@ -193,8 +195,10 @@ final class PondView: NSView {
         func rect(_ x: Double, _ y: Double, _ w: Double, _ h: Double) -> CGRect { CGRect(x: x * s, y: y * s, width: w * s, height: h * s) }
         // glow under the letters (z-index -1 inside the box), then the marks, then the date
         if glowBig.count == 4 {
-            layers.append(.init(texture: glowBig[0], rect: rect(lay.title.x, lay.title.y, title.size.w, title.size.h)))
-            layers.append(.init(texture: glowBig[1], rect: rect(lay.tag.x, lay.tag.y, dayMark.size.w, dayMark.size.h)))
+            // the blur spreads past the mark: the glow textures carry glowPad device px on each side
+            let p = Double(glowPad)
+            layers.append(.init(texture: glowBig[0], rect: rect(lay.title.x, lay.title.y, title.size.w, title.size.h).insetBy(dx: -p, dy: -p)))
+            layers.append(.init(texture: glowBig[1], rect: rect(lay.tag.x, lay.tag.y, dayMark.size.w, dayMark.size.h).insetBy(dx: -p, dy: -p)))
         }
         if let t = titleTex { layers.append(.init(texture: t, rect: rect(lay.title.x, lay.title.y, title.size.w, title.size.h))) }
         if let t = tagTex { layers.append(.init(texture: t, rect: rect(lay.tag.x, lay.tag.y, dayMark.size.w, dayMark.size.h))) }
@@ -218,13 +222,14 @@ final class PondView: NSView {
         }
         // CSS: the cols x rows glow canvas is stretched (smoothly) over the mark, then blur(14px), times --title-glow is in G
         if glows.count == 2 {
-            if glowBig.count != 4 || glowBig[0].width != titleTex!.width || glowBig[1].width != tagTex!.width {
-                glowBig = [titleTex!, tagTex!].map { renderer.makeTarget(width: $0.width, height: $0.height) } +
-                          [titleTex!, tagTex!].map { renderer.makeTarget(width: $0.width, height: $0.height) }
+            let pad = glowPad
+            if glowBig.count != 4 || glowBig[0].width != titleTex!.width + 2 * pad || glowBig[1].width != tagTex!.width + 2 * pad {
+                glowBig = (0..<2).flatMap { _ in [titleTex!, tagTex!].map { renderer.makeTarget(width: $0.width + 2 * pad, height: $0.height + 2 * pad) } }
             }
             for k in 0..<2 {
                 let big = glowBig[k + 2]
-                renderer.composite([.init(texture: glows[k], rect: CGRect(x: 0, y: 0, width: big.width, height: big.height))], into: big, commandBuffer: cb)
+                let inner = CGRect(x: pad, y: pad, width: big.width - 2 * pad, height: big.height - 2 * pad)
+                renderer.composite([.init(texture: glows[k], rect: inner)], into: big, commandBuffer: cb)
                 renderer.blur(big, sigma: Float(14 * s), commandBuffer: cb, into: glowBig[k])
             }
         }

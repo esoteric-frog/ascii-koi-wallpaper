@@ -141,7 +141,7 @@ final class App: NSObject, NSApplicationDelegate {
             w.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle]
             w.isReleasedWhenClosed = false
             w.setFrame(s.frame, display: false)
-            let v = PondView(frame: NSRect(origin: .zero, size: s.frame.size), water: Water.named(water), scale: s.backingScaleFactor)
+            let v = PondView(frame: NSRect(origin: .zero, size: s.frame.size), water: Water.named(water), scale: PondView.prefScale)
             v.autoresizingMask = [.width, .height]
             v.swim = Double(swim); v.still = still; v.fps = fps
             v.covered = true // the watcher shows it once it knows the desktop is visible
