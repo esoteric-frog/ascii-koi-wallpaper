@@ -58,6 +58,12 @@ public final class Mark {
     public var size: (w: Double, h: Double) { (Double(cols) * cw, Double(rows) * ch) }
     public var hasGlow: Bool { glowK != 0 }
     public var coverage: [Float] { cov }
+    /// Counts builds, so a GPU copy of the cells knows when to upload again.
+    public private(set) var buildCount = 0
+    /// What the GPU draw needs (GPUMark): cells, birth times, edges and the style numbers.
+    public var gpuData: (cov: [Float], born: [Float], edge: [UInt8]?, ex: [Float], ey: [Float], cw: Double, ch: Double, tone: Double, glowK: Double) {
+        (cov, born, edge, ex, ey, cw, ch, tone, glowK)
+    }
 
     // pond.js:947-1012
     public func build(_ o: MarkSpec, now: Double) {
@@ -110,6 +116,7 @@ public final class Mark {
             edge = e
         }
         ready = true
+        buildCount += 1
     }
 
     /// The colours draw() reads from CSS (pond.js:1016-1017).

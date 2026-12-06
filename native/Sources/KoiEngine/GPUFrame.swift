@@ -87,6 +87,15 @@ extension Pond {
         return g
     }
 
+    /// Puts this moment's light numbers (caustic offsets and phase) into globals from an earlier gpuFrame,
+    /// so a mark drawn before this frame's gpuFrame reads the light at the same time as Mark.draw would.
+    public func refreshLight(_ g: inout [Float]) {
+        let t = self.t
+        func split(_ v: Double) -> (Float, Float) { let i = v.rounded(.down); return (Float(i), Float(v - i)) }
+        for (j, o) in [split(t * 0.21), split(-t * 0.13), split(-t * 0.17), split(t * 0.19)].enumerated() { g[16 + j * 2] = o.0; g[17 + j * 2] = o.1 }
+        g[14] = Float((t * 0.9).truncatingRemainder(dividingBy: 2 * Double.pi))
+    }
+
     /// The food and bubbles as canvas calls (drawn over the cells).
     public func foodOps() -> DrawList {
         var cx = Canvas()

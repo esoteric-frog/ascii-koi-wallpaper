@@ -87,6 +87,7 @@ public final class GPUPond {
         set.wake.contents().copyMemory(from: pond.wakeCells, byteCount: nCells * 4)
         var G = f.globals
         G[6] = Float(nRings)
+        lastG = G
 
         let enc = cb.makeComputeCommandEncoder()!
         let tg = MTLSize(width: 64, height: 1, depth: 1), grid = MTLSize(width: nCells, height: 1, depth: 1)
@@ -157,7 +158,12 @@ public final class GPUPond {
     }
     public static func glyphIndex(_ code: UInt16) -> Int { glyphs.firstIndex(of: String(UnicodeScalar(code)!)) ?? -1 }
 
-    static let source = """
+    /// The last frame's globals and tint (the clock reads them; one frame old).
+    public internal(set) var lastG: [Float] = []
+    var lastTint: (MTLBuffer, MTLBuffer)? { sets.isEmpty ? nil : (sets[frame].tintRGB, sets[frame].tintA) }
+
+    /// Shared helpers (also used by GPUMark).
+    static let common = """
     #include <metal_stdlib>
     using namespace metal;
     constant int N = 10;
@@ -264,6 +270,9 @@ public final class GPUPond {
     inline float3 packC(float3 c) { return clamp(trunc(c), 0.0f, 255.0f); }
     inline float3 rgbAt(device const float* F, int k) { return float3(F[16 + k * 3], F[17 + k * 3], F[18 + k * 3]); }
 
+    """
+
+    static let source = common + """
     kernel void koiCells(constant float* G [[buffer(0)]], device const float* fish [[buffer(1)]], device CellOut* cells [[buffer(2)]],
                          device uint* mask [[buffer(3)]], device uint* tintRGB [[buffer(4)]], device float* tintA [[buffer(5)]], uint i [[thread_position_in_grid]]) {
         int cols = int(G[2]);

@@ -305,6 +305,16 @@ final class Atlas {
         return (SIMD4(rx, ry, Float(e.w), Float(e.h)), SIMD4(Float(e.x), Float(e.y), Float(e.w), Float(e.h)))
     }
 
+    /// The raw atlas entry of one glyph phase and brightness, with the glyph's advance and baseline shift (CSS px).
+    func entry(_ g: String, font: String, scale s: Double, px: Int, lum: Int) -> (e: Entry, adv: Double, shift: Double)? {
+        var m = metrics[font] ?? ([:], baselineShift(font))
+        let a = m.adv[g] ?? GlyphRaster.advance(g, font: font)
+        m.adv[g] = a; metrics[font] = m
+        let key = Key(g: g, font: font, scale: s, px: px, py: 0, lum: lum)
+        guard let e = map[key] ?? make(key) else { return nil }
+        return (e, a, m.shift)
+    }
+
     func make(_ k: Key) -> Entry? {
         let (_, fsize) = GlyphRaster.font(k.font)
         let pad = 3, w = Int((fsize * k.scale * 1.3).rounded(.up)) + pad * 2, h = Int((fsize * k.scale * 1.6).rounded(.up)) + pad * 2

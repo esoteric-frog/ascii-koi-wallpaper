@@ -22,6 +22,7 @@ final class PondView: NSView {
     var dateText = "", dateTex: MTLTexture?
     var titleTex: MTLTexture?, tagTex: MTLTexture?, titleGlow: MTLTexture?, tagGlow: MTLTexture?
     var glowBig: [MTLTexture] = []
+    lazy var gpuMarks = [GPUMark(renderer: renderer), GPUMark(renderer: renderer)]
     /// the last glow pixels per mark: the blur runs again only when they change
     var lastGlow: [[UInt8]] = [], glowSmall: [MTLTexture] = [], glowChanged = true
     /// three standard deviations of the 14 px CSS blur, in device px
@@ -234,12 +235,19 @@ final class PondView: NSView {
         let s = scale, look = Mark.Look(water)
         var glows: [MTLTexture] = []
         for (m, at, which) in [(title, lay.title, 0), (dayMark, lay.tag, 1)] {
-            let (ops, G) = m.draw(now: now, look: look, origin: at, pond: pond)
             let w = Int((m.size.w * s).rounded()), h = Int((m.size.h * s).rounded())
             var tex = which == 0 ? titleTex : tagTex
             if tex == nil || tex!.width != w || tex!.height != h { tex = renderer.makeTarget(width: w, height: h) }
-            renderer.draw(ops, scale: s, into: tex!, commit: false, commandBuffer: cb)
             if which == 0 { titleTex = tex } else { tagTex = tex }
+            if !exact && s == s.rounded() && gpu.lastG.count >= 29 {
+                // the GPU draws the mark cells and the glow cells (GPUMark); the glow changes every marks frame
+                let gm = gpuMarks[which]
+                gm.encode(m, look: look, origin: at, now: now, pond: gpu, pondValues: pond, scale: s, into: tex!, commandBuffer: cb)
+                if let g = gm.glow { glows.append(g); glowChanged = true }
+                continue
+            }
+            let (ops, G) = m.draw(now: now, look: look, origin: at, pond: pond)
+            renderer.draw(ops, scale: s, into: tex!, commit: false, commandBuffer: cb)
             if let G {
                 if which >= lastGlow.count { lastGlow.append([]) }
                 if G != lastGlow[which] { lastGlow[which] = G; glowChanged = true }

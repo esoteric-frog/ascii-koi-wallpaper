@@ -191,3 +191,54 @@ func registerLayerMerge() {
         expect(diff == 0, "\(diff) pixels differ")
     }
 }
+
+/// The GPU clock and day marks against Mark.draw drawn by the CPU renderer.
+func registerGPUMark() {
+    for (word, spec) in [("19:02", { MarkSpec.title("19:02", innerWidth: 1680) }), ("Saturday", { MarkSpec.tag("Saturday", innerWidth: 1680) })] {
+        for (water, now, later) in [("pond", 3.0, 0.0), ("pond", 0.6, 0.0), ("light", 3.0, 0.0), ("pond", 3.0, 0.4)] {
+            check("gpu.mark.\(word).\(water).\(now)\(later > 0 ? ".moved" : "")") {
+                guard let r = Renderer() else { expect(false, "no Metal"); return }
+                let gp = GPUPond(renderer: r), gm = GPUMark(renderer: r)
+                let pond = Pond(width: 1680, height: 1050, dpr: 2, water: Water.named(water))
+                pond.seek(7.5)
+                let m = Mark(raster: TextRaster.serif); m.dpr = 2
+                m.build(spec(), now: 0)
+                let look = Mark.Look(Water.named(water))
+                let origin = (x: 600.0, y: 380.0)
+                // one pond frame so the GPU tint and globals exist; the CPU reads the same tint
+                let pt = r.makeTarget(width: 3360, height: 2100)
+                let c0 = r.makeCommandBuffer(); gp.encode(pond, dim: nil, into: pt, commandBuffer: c0); c0.commit(); c0.waitUntilCompleted()
+                // the app draws the marks after the pond moved on and before this frame's pond encode
+                if later > 0 { pond.seek(7.5 + later) }
+                let w = Int((m.size.w * 2).rounded()), h = Int((m.size.h * 2).rounded())
+                let a = r.makeTarget(width: w, height: h), b = r.makeTarget(width: w, height: h)
+                let (ops, G) = m.draw(now: now, look: look, origin: origin, pond: pond)
+                r.draw(ops, scale: 2, into: a).waitUntilCompleted()
+                let c1 = r.makeCommandBuffer(); gm.encode(m, look: look, origin: origin, now: now, pond: gp, pondValues: pond, scale: 2, into: b, commandBuffer: c1); c1.commit(); c1.waitUntilCompleted()
+                let pa = r.read(a), pb = r.read(b)
+                var ident = 0, within2 = 0, inked = 0
+                for p in 0..<(w * h) {
+                    var d = 0
+                    for k in 0..<4 { d = max(d, abs(Int(pa[p * 4 + k]) - Int(pb[p * 4 + k]))) }
+                    if d == 0 { ident += 1 }; if d <= 2 { within2 += 1 }
+                    if pa[p * 4 + 3] > 0 { inked += 1 }
+                }
+                var gOff = 0
+                if let G, let gt = gm.glow {
+                    var gpx = [UInt8](repeating: 0, count: m.cols * m.rows * 4)
+                    gt.getBytes(&gpx, bytesPerRow: m.cols * 4, from: MTLRegionMake2D(0, 0, m.cols, m.rows), mipmapLevel: 0)
+                    for i in 0..<(m.cols * m.rows) {
+                        let al = Int(G[i * 4 + 3])
+                        for k in 0..<3 { if abs((Int(G[i * 4 + k]) * al + 127) / 255 - Int(gpx[i * 4 + k])) > 1 { gOff += 1; break } }
+                        if abs(al - Int(gpx[i * 4 + 3])) > 1 { gOff += 1 }
+                    }
+                }
+                let n = Double(w * h)
+                print(String(format: "    inked %d px, identical %.3f%%, within 2 %.3f%%, glow cells off %d of %d", inked, Double(ident) / n * 100, Double(within2) / n * 100, gOff, m.cols * m.rows))
+                expect(inked > 1000, "nothing drawn")
+                expect(G != nil && gOff == 0, "glow cells off: \(gOff)")
+                expect(Double(within2) / n >= 0.999, "within 2 \(Double(within2) / n)")
+            }
+        }
+    }
+}
