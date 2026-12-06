@@ -1,0 +1,245 @@
+import AppKit
+import KoiEngine
+import KoiRender
+import Metal
+import QuartzCore
+
+/// One screen's pond: the engine, the clock marks and the Metal layer, driven by a display link.
+/// The loop is the native form of pond.js `frame` and app.js `frame`: it stops completely (no callbacks)
+/// while covered or still, and a feed, a wake or an uncover starts it again.
+final class PondView: NSView {
+    let renderer: Renderer
+    let metal = CAMetalLayer()
+    var pond: Pond
+    var water: Water
+    let title = Mark(raster: TextRaster.serif), dayMark = Mark(raster: TextRaster.serif)
+    var layout: MarkLayout?
+    var dateText = "", dateTex: MTLTexture?
+    var titleTex: MTLTexture?, tagTex: MTLTexture?, titleGlow: MTLTexture?, tagGlow: MTLTexture?
+    var glowBig: [MTLTexture] = []
+    var current = (title: "", tag: "", date: "")
+    var lastWords = 0.0
+    var link: CADisplayLink?
+    var last = 0.0
+    var minuteTimer: Timer?
+    /// pond.js wakeUntil, in CACurrentMediaTime seconds; .infinity = until covered
+    var wakeUntil = 0.0
+    var dirty = true
+
+    // the app's switches (main.swift sets them)
+    var covered = false { didSet { if covered != oldValue { covered ? sleep() : resume() } } }
+    var still = false { didSet { if !still { resume() } } }
+    var swim = 0.0
+    var fps = 20 { didSet { link?.preferredFrameRateRange = CAFrameRateRange(minimum: Float(fps), maximum: Float(fps), preferred: Float(fps)) } }
+    var onFrame: (() -> Void)?
+
+    var scale: Double { Double(window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2) }
+
+    init(frame: NSRect, water: Water, scale: Double) {
+        renderer = Renderer()!
+        self.water = water
+        pond = Pond(width: frame.width, height: frame.height, dpr: scale, water: water)
+        super.init(frame: frame)
+        wantsLayer = true
+        metal.device = renderer.device
+        metal.pixelFormat = .bgra8Unorm
+        metal.colorspace = CGColorSpace(name: CGColorSpace.sRGB)
+        metal.framebufferOnly = true
+        metal.contentsScale = scale
+        metal.isOpaque = true
+        layer = metal
+        title.dpr = scale; dayMark.dpr = scale
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    override var isFlipped: Bool { true }
+
+    // MARK: words (app.js:53-112)
+
+    func words() -> (title: String, tag: String, date: String) {
+        let now = Date(), f = DateFormatter()
+        f.locale = Locale(identifier: "en_GB")
+        f.dateFormat = "HH:mm"; let t = f.string(from: now)
+        f.dateFormat = "EEEE"; let d = f.string(from: now)
+        return (t, d, DateLine.text(now))
+    }
+
+    func buildWords() {
+        let now = CACurrentMediaTime()
+        let vw = bounds.width
+        title.dpr = scale; dayMark.dpr = scale
+        title.build(.title(current.title, innerWidth: vw), now: now)
+        dayMark.build(.tag(current.tag, innerWidth: vw), now: now + 0.35)
+        let dateW = DateLine.width(current.date)
+        layout = MarkLayout(viewport: vw, bounds.height, title: title.size, tag: dayMark.size, dateW: dateW, narrow: vw < 720)
+        let img = DateLine.image(current.date, ink: rgb(water.ink), scale: scale)
+        dateTex = renderer.makeImage(width: img.w, height: img.h, premultiplied: img.px)
+        lastWords = 0
+    }
+
+    // MARK: life cycle
+
+    func start() {
+        current = words()
+        sizeToBounds()
+        wakeUntil = CACurrentMediaTime() + 5 // let the title draw itself in (pond.js start)
+        resume()
+    }
+
+    func sizeToBounds() {
+        let s = scale
+        metal.contentsScale = s
+        metal.drawableSize = CGSize(width: bounds.width * s, height: bounds.height * s)
+        pond.size(bounds.width, bounds.height, dpr: s)
+        buildWords()
+        glowBig = []
+        dirty = true
+    }
+
+    override func setFrameSize(_ newSize: NSSize) {
+        let changed = newSize != frame.size
+        trace("setFrameSize \(newSize) changed=\(changed)")
+        super.setFrameSize(newSize)
+        if changed && link != nil || changed && pond.vw != 0 { sizeToBounds(); wake(3) }
+    }
+
+    func setWater(_ w: Water) {
+        water = w
+        pond.setWater(w)
+        let img = DateLine.image(current.date, ink: rgb(water.ink), scale: scale)
+        dateTex = renderer.makeImage(width: img.w, height: img.h, premultiplied: img.px)
+        lastWords = 0; dirty = true
+        wake(3)
+    }
+
+    var awake: Bool { !still || CACurrentMediaTime() < wakeUntil }
+
+    func trace(_ s: String) { if ProcessInfo.processInfo.environment["KOI_FPS"] != nil { print("trace \(s) still=\(still) covered=\(covered) wakeUntil=\(wakeUntil - CACurrentMediaTime())"); fflush(stdout) } }
+    func wake(_ seconds: Double) { trace("wake \(seconds)"); wakeUntil = max(wakeUntil, CACurrentMediaTime() + seconds); resume() }
+
+    /// app.js feedAt + pond.js feed: a click wakes the pond for `swim` seconds (0 = until covered).
+    func feed(_ x: Double, _ y: Double) {
+        wakeUntil = swim > 0 ? CACurrentMediaTime() + swim : .infinity
+        pond.feed(x, y)
+        resume()
+    }
+
+    func resume() {
+        trace("resume")
+        guard !covered, window != nil else { return }
+        minuteTimer?.invalidate(); minuteTimer = nil
+        if link == nil {
+            let l = displayLink(target: self, selector: #selector(tick(_:)))
+            l.preferredFrameRateRange = CAFrameRateRange(minimum: Float(fps), maximum: Float(fps), preferred: Float(fps))
+            l.add(to: .main, forMode: .common)
+            link = l
+            last = 0
+        }
+    }
+
+    /// No callbacks at all while asleep. A still pond keeps one timer per minute for the clock.
+    func sleep() {
+        link?.invalidate(); link = nil
+        if covered && wakeUntil == .infinity { wakeUntil = 0 } // an until-covered swim ends here
+        minuteTimer?.invalidate(); minuteTimer = nil
+        if !covered {
+            let wait = 60 - Date().timeIntervalSince1970.truncatingRemainder(dividingBy: 60) + 0.05
+            minuteTimer = Timer.scheduledTimer(withTimeInterval: wait, repeats: false) { [weak self] _ in
+                guard let self else { return }
+                self.minuteTimer = nil
+                if self.checkWords() { self.dirty = true; self.drawFrame(CACurrentMediaTime(), marksToo: true) }
+                if self.link == nil { self.sleep() }
+            }
+        }
+    }
+
+    /// Rebuilds the words when the minute or the day changed. True if they did.
+    func checkWords() -> Bool {
+        let w = words()
+        if w != current { current = w; buildWords(); return true }
+        return false
+    }
+
+    @objc func tick(_ l: CADisplayLink) {
+        let now = CACurrentMediaTime()
+        if covered || (still && now > wakeUntil) {
+            // asleep: draw once if something changed, then stop the link
+            if dirty && !covered { drawFrame(now, marksToo: true) }
+            sleep()
+            return
+        }
+        let dt = last == 0 ? 0 : min(max(0.05, 1.5 / Double(fps)), now - last)
+        last = now
+        if dt > 0 { pond.advance(dt) }
+        // the words redraw at about 15 fps, like a sign (app.js:104)
+        let marks = (now - lastWords) * 1000 >= max(66, 1000 / Double(fps) - 8)
+        if marks { lastWords = now; _ = checkWords() }
+        drawFrame(now, marksToo: marks)
+        onFrame?()
+    }
+
+    // MARK: drawing
+
+    func drawFrame(_ now: Double, marksToo: Bool) {
+        guard let lay = layout, let drawable = metal.nextDrawable() else { return }
+        dirty = false
+        let s = scale
+        let list = pond.render(dim: lay.box)
+        let cb = renderer.makeCommandBuffer()
+        if marksToo || titleTex == nil { drawMarks(now, lay, cb) }
+        renderer.draw(list, scale: s, into: drawable.texture, clear: MTLClearColor(red: 0, green: 0, blue: 0, alpha: 1), commit: false, commandBuffer: cb)
+        var layers: [Renderer.Layer] = []
+        func rect(_ x: Double, _ y: Double, _ w: Double, _ h: Double) -> CGRect { CGRect(x: x * s, y: y * s, width: w * s, height: h * s) }
+        // glow under the letters (z-index -1 inside the box), then the marks, then the date
+        if glowBig.count == 4 {
+            layers.append(.init(texture: glowBig[0], rect: rect(lay.title.x, lay.title.y, title.size.w, title.size.h)))
+            layers.append(.init(texture: glowBig[1], rect: rect(lay.tag.x, lay.tag.y, dayMark.size.w, dayMark.size.h)))
+        }
+        if let t = titleTex { layers.append(.init(texture: t, rect: rect(lay.title.x, lay.title.y, title.size.w, title.size.h))) }
+        if let t = tagTex { layers.append(.init(texture: t, rect: rect(lay.tag.x, lay.tag.y, dayMark.size.w, dayMark.size.h))) }
+        if let d = dateTex { layers.append(.init(texture: d, rect: CGRect(x: (lay.date.x * s).rounded(), y: (lay.date.y * s).rounded(), width: Double(d.width), height: Double(d.height)))) }
+        renderer.composite(layers, into: drawable.texture, commandBuffer: cb, load: true)
+        cb.present(drawable)
+        cb.commit()
+    }
+
+    func drawMarks(_ now: Double, _ lay: MarkLayout, _ cb: MTLCommandBuffer) {
+        let s = scale, look = Mark.Look(water)
+        var glows: [MTLTexture] = []
+        for (m, at, which) in [(title, lay.title, 0), (dayMark, lay.tag, 1)] {
+            let (ops, G) = m.draw(now: now, look: look, origin: at, pond: pond)
+            let w = Int((m.size.w * s).rounded()), h = Int((m.size.h * s).rounded())
+            var tex = which == 0 ? titleTex : tagTex
+            if tex == nil || tex!.width != w || tex!.height != h { tex = renderer.makeTarget(width: w, height: h) }
+            renderer.draw(ops, scale: s, into: tex!, commit: false, commandBuffer: cb)
+            if which == 0 { titleTex = tex } else { tagTex = tex }
+            if let G { glows.append(renderer.makeImage(width: m.cols, height: m.rows, rgba: G)) }
+        }
+        // CSS: the cols x rows glow canvas is stretched (smoothly) over the mark, then blur(14px), times --title-glow is in G
+        if glows.count == 2 {
+            if glowBig.count != 4 || glowBig[0].width != titleTex!.width || glowBig[1].width != tagTex!.width {
+                glowBig = [titleTex!, tagTex!].map { renderer.makeTarget(width: $0.width, height: $0.height) } +
+                          [titleTex!, tagTex!].map { renderer.makeTarget(width: $0.width, height: $0.height) }
+            }
+            for k in 0..<2 {
+                let big = glowBig[k + 2]
+                renderer.composite([.init(texture: glows[k], rect: CGRect(x: 0, y: 0, width: big.width, height: big.height))], into: big, commandBuffer: cb)
+                renderer.blur(big, sigma: Float(14 * s), commandBuffer: cb, into: glowBig[k])
+            }
+        }
+    }
+
+    // MARK: input (Browsing Mode)
+
+    override func mouseDown(with e: NSEvent) { clickFeed(e) }
+    override func rightMouseDown(with e: NSEvent) { clickFeed(e) }
+    var fedAt = 0.0
+    func clickFeed(_ e: NSEvent) {
+        let p = convert(e.locationInWindow, from: nil)
+        let now = CACurrentMediaTime()
+        if now - fedAt < 0.5 { return } // app.js feedAt throttle
+        fedAt = now
+        feed(p.x, p.y)
+    }
+}

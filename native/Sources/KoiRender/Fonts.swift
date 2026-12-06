@@ -3,8 +3,10 @@ import Foundation
 
 /// The two bundled faces: Geist Mono (variable, wght 100-900) and Noto Serif Display 700.
 public enum KoiFonts {
+    /// In the app: Contents/Resources/Fonts. In checks and `swift run`: the SwiftPM resource bundle.
     public static func url(_ name: String) -> URL {
-        Bundle.module.url(forResource: name, withExtension: "ttf", subdirectory: "Fonts")!
+        Bundle.main.url(forResource: name, withExtension: "ttf", subdirectory: "Fonts")
+            ?? Bundle.module.url(forResource: name, withExtension: "ttf", subdirectory: "Fonts")!
     }
     static func descriptor(_ name: String) -> CTFontDescriptor {
         let list = CTFontManagerCreateFontDescriptorsFromURL(url(name) as CFURL) as! [CTFontDescriptor]

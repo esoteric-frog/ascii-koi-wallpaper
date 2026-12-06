@@ -56,6 +56,27 @@ public final class Renderer {
         d.storageMode = .private
         return device.makeTexture(descriptor: d)!
     }
+    /// A small texture filled from straight-alpha RGBA bytes (stored premultiplied, as a canvas does).
+    public func makeImage(width: Int, height: Int, rgba: [UInt8]) -> MTLTexture {
+        let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba8Unorm, width: max(1, width), height: max(1, height), mipmapped: false)
+        d.usage = [.shaderRead]
+        let t = device.makeTexture(descriptor: d)!
+        var p = rgba
+        for i in stride(from: 0, to: p.count, by: 4) {
+            let a = Int(p[i + 3])
+            for c in 0..<3 { p[i + c] = UInt8((Int(p[i + c]) * a + 127) / 255) }
+        }
+        t.replace(region: MTLRegionMake2D(0, 0, width, height), mipmapLevel: 0, withBytes: p, bytesPerRow: width * 4)
+        return t
+    }
+    /// A texture from a CGImage-style premultiplied RGBA buffer.
+    public func makeImage(width: Int, height: Int, premultiplied p: [UInt8]) -> MTLTexture {
+        let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba8Unorm, width: max(1, width), height: max(1, height), mipmapped: false)
+        d.usage = [.shaderRead]
+        let t = device.makeTexture(descriptor: d)!
+        t.replace(region: MTLRegionMake2D(0, 0, width, height), mipmapLevel: 0, withBytes: p, bytesPerRow: width * 4)
+        return t
+    }
 
     /// Turns canvas calls (CSS pixels) into quads at `scale` device pixels per CSS pixel.
     func build(_ list: DrawList, scale s: Double) {
@@ -80,7 +101,7 @@ public final class Renderer {
     func encodeQuads(_ enc: MTLRenderCommandEncoder, target: MTLTexture) {
         if instances.isEmpty { return }
         let bytes = instances.count * MemoryLayout<Quad>.stride
-        if buffers.count < 3 { buffers.append(device.makeBuffer(length: max(bytes, 1 << 20), options: .storageModeShared)!) }
+        if buffers.count < 9 { buffers.append(device.makeBuffer(length: max(bytes, 1 << 20), options: .storageModeShared)!) }
         bufferIndex = (bufferIndex + 1) % buffers.count
         if buffers[bufferIndex].length < bytes { buffers[bufferIndex] = device.makeBuffer(length: bytes * 2, options: .storageModeShared)! }
         let buf = buffers[bufferIndex]
@@ -94,10 +115,11 @@ public final class Renderer {
     }
 
     /// Draws `list` into `target`, cleared first to `clear` (or kept if nil). One command buffer.
-    public func draw(_ list: DrawList, scale: Double, into target: MTLTexture, clear: MTLClearColor? = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 0), commit: Bool = true) -> MTLCommandBuffer {
+    @discardableResult
+    public func draw(_ list: DrawList, scale: Double, into target: MTLTexture, clear: MTLClearColor? = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 0), commit: Bool = true, commandBuffer: MTLCommandBuffer? = nil) -> MTLCommandBuffer {
         build(list, scale: scale)
         atlas.upload()
-        let cb = queue.makeCommandBuffer()!
+        let cb = commandBuffer ?? queue.makeCommandBuffer()!
         let pass = MTLRenderPassDescriptor()
         pass.colorAttachments[0].texture = target
         pass.colorAttachments[0].loadAction = clear == nil ? .load : .clear
@@ -117,11 +139,11 @@ public final class Renderer {
     }
 
     /// Composites layers (premultiplied textures) in order into `target` (a drawable texture), clearing it first.
-    public func composite(_ layers: [Layer], into target: MTLTexture, commandBuffer cb: MTLCommandBuffer) {
+    public func composite(_ layers: [Layer], into target: MTLTexture, commandBuffer cb: MTLCommandBuffer, load: Bool = false) {
         let pass = MTLRenderPassDescriptor()
         pass.colorAttachments[0].texture = target
-        pass.colorAttachments[0].loadAction = .clear
-        pass.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 1)
+        pass.colorAttachments[0].loadAction = load ? .load : .clear
+        pass.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 0)
         pass.colorAttachments[0].storeAction = .store
         let enc = cb.makeRenderCommandEncoder(descriptor: pass)!
         enc.setRenderPipelineState(blit)
