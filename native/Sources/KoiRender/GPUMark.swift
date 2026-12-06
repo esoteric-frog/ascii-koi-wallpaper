@@ -43,7 +43,7 @@ public final class GPUMark {
         func buf<T>(_ a: [T]) -> MTLBuffer {
             a.withUnsafeBytes { r.device.makeBuffer(bytes: $0.baseAddress!, length: max(4, $0.count), options: .storageModeShared)! }
         }
-        bornBase = Double(d.born.first ?? 0)
+        bornBase = Double(d.born.max() ?? 0) // newest birth: ages near it stay exact in float; older cells are settled anyway
         cov = buf(d.cov.isEmpty ? [0] : d.cov)
         born = buf(d.born.isEmpty ? [0] : d.born.map { Float(Double($0) - bornBase) })
         edge = buf(d.edge ?? [UInt8](repeating: 0, count: max(1, n)))

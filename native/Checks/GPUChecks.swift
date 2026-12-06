@@ -242,3 +242,37 @@ func registerGPUMark() {
         }
     }
 }
+
+/// After a long uptime the minute change must still settle the same on the GPU as on the CPU.
+func registerMarkUptime() {
+    check("gpu.mark.uptime") {
+        guard let r = Renderer() else { expect(false, "no Metal"); return }
+        let gp = GPUPond(renderer: r), gm = GPUMark(renderer: r)
+        let pond = Pond(width: 1680, height: 1050, dpr: 2, water: Water.named("pond"))
+        pond.seek(7.5)
+        let pt = r.makeTarget(width: 3360, height: 2100)
+        let c0 = r.makeCommandBuffer(); gp.encode(pond, dim: nil, into: pt, commandBuffer: c0); c0.commit(); c0.waitUntilCompleted()
+        let m = Mark(raster: TextRaster.serif); m.dpr = 2
+        let look = Mark.Look(Water.named("pond")), origin = (x: 600.0, y: 380.0)
+        let t0 = 3 * 86400.0, t1 = 33 * 86400.0
+        m.build(.title("19:02", innerWidth: 1680), now: t0)
+        let w = Int((m.size.w * 2).rounded()), h = Int((m.size.h * 2).rounded())
+        let b0 = r.makeTarget(width: w, height: h)
+        let cz = r.makeCommandBuffer(); gm.encode(m, look: look, origin: origin, now: t0 + 5, pond: gp, pondValues: pond, scale: 2, into: b0, commandBuffer: cz); cz.commit(); cz.waitUntilCompleted()
+        m.build(.title("19:03", innerWidth: 1680), now: t1)
+        var worst = 0.0
+        for k in 0..<12 {
+            let now = t1 + 0.1 + Double(k) / 12
+            let a = r.makeTarget(width: w, height: h), b = r.makeTarget(width: w, height: h)
+            let (ops, _) = m.draw(now: now, look: look, origin: origin, pond: pond)
+            r.draw(ops, scale: 2, into: a).waitUntilCompleted()
+            let c1 = r.makeCommandBuffer(); gm.encode(m, look: look, origin: origin, now: now, pond: gp, pondValues: pond, scale: 2, into: b, commandBuffer: c1); c1.commit(); c1.waitUntilCompleted()
+            let pa = r.read(a), pb = r.read(b)
+            var off = 0
+            for p in 0..<(w * h) { for q in 0..<4 where abs(Int(pa[p * 4 + q]) - Int(pb[p * 4 + q])) > 2 { off += 1; break } }
+            worst = max(worst, Double(off) / Double(w * h))
+        }
+        print(String(format: "    worst frame %.3f%% of pixels off by more than 2", worst * 100))
+        expect(worst <= 0.001, "worst \(worst)")
+    }
+}
