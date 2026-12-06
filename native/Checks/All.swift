@@ -1,1 +1,1 @@
-func registerAll() { registerFonts(); registerMath(); registerKoi() }
+func registerAll() { registerFonts(); registerMath(); registerKoi(); registerRaster() }
