@@ -4,7 +4,7 @@ import Foundation
 /// `rasterize` (spine, segments, fins, bounds, colours, patches), with the per-cell loops left to the GPU.
 /// Layouts are flat Float arrays; the offsets are mirrored in GPUPond's shader.
 public struct GPUFrame {
-    public static let fishStride = 152, ringStride = 8, globalCount = 32
+    public static let fishStride = 176, maxFish = 64, ringStride = 8, globalCount = 32
     public var globals = [Float](repeating: 0, count: GPUFrame.globalCount)
     public var fish: [Float] = []
     public var rings: [Float] = []
@@ -23,14 +23,17 @@ extension Pond {
         let order = fish.enumerated().filter { $0.element.seen > 0 }.sorted { $0.element.depth != $1.element.depth ? $0.element.depth < $1.element.depth : $0.offset < $1.offset }
         var sm = Sampler()
         let k = K, diag = hypot(cw, ch)
-        for (_, f) in order.prefix(32) {
+        for (_, f) in order.prefix(GPUFrame.maxFish) {
             let hx = headX(f), hy = headY(f), L = f.L0 * k, swim = 0.25 + 0.9 * f.beat
+            let profile = f.spec.species.profile
+            let fat = f.fatness
+            let isLegacy = f.spec.species == .koi && f.spec.widthScale == 1 && fat == 0 && f.spec.tailFlare == 1 && f.spec.finStyle == .standard && f.spec.hasBarbels
             for n in 0..<N {
                 let s = Double(n) / Double(N - 1), a = max(0, n - 1), b = min(N - 1, n + 1)
                 var tx = Double(f.nodes[a * 2]) - Double(f.nodes[b * 2]), ty = Double(f.nodes[a * 2 + 1]) - Double(f.nodes[b * 2 + 1])
                 var tl = hypot(tx, ty); if tl == 0 { tl = 1 }
                 tx /= tl; ty /= tl
-                let off = L * 0.045 * (0.05 + 0.95 * pow(s, 2.2)) * swim * jsin(f.phase - s * 4.6)
+                let off = L * profile.waveAmp * (0.05 + 0.95 * pow(s, 2.2)) * swim * jsin(f.phase - s * 4.6)
                 sm.spine[n * 2] = Float(hx + Double(f.nodes[n * 2]) * k - ty * off)
                 sm.spine[n * 2 + 1] = Float(hy + Double(f.nodes[n * 2 + 1]) * k + tx * off)
             }
@@ -40,20 +43,38 @@ extension Pond {
             }
             sm.arcTotal = Double(sm.arc[N - 1]); if sm.arcTotal == 0 { sm.arcTotal = 1 }
             let bank = clamp(f.turn * 0.5, -0.3, 0.3), scull = 0.15 * (1 - f.beat) * jsin(f.phase * 0.5)
-            let flareL = 1 + scull - bank, flareR = 1 - scull + bank
-            let fl = Fins(flare: flareL), fr = Fins(flare: flareR)
+            let isFrog = f.spec.species == .frog
+            let frogFlare = clamp(0.68 + 0.72 * f.kick, 0.65, 1.85)
+            let flareL = isFrog ? frogFlare : (1 + scull - bank)
+            let flareR = isFrog ? frogFlare : (1 - scull + bank)
+            let shapeMode = f.spec.species.shapeMode
+            let fl = isLegacy ? Fins(flare: flareL) : Fins(flare: flareL, profile: profile, finStyle: f.spec.finStyle, widthScale: f.spec.widthScale, fatness: fat, shapeMode: shapeMode)
+            let fr = isLegacy ? Fins(flare: flareR) : Fins(flare: flareR, profile: profile, finStyle: f.spec.finStyle, widthScale: f.spec.widthScale, fatness: fat, shapeMode: shapeMode)
             sm.prepare()
             var x0 = Double.infinity, y0 = Double.infinity, x1 = -Double.infinity, y1 = -Double.infinity
             for n in 0..<N {
                 x0 = min(x0, Double(sm.spine[n * 2])); x1 = max(x1, Double(sm.spine[n * 2]))
                 y0 = min(y0, Double(sm.spine[n * 2 + 1])); y1 = max(y1, Double(sm.spine[n * 2 + 1]))
             }
-            let reach = L * 0.27
+            let bodyMax = max(0.03, profile.maxHalfWidth) * f.spec.widthScale * (1.0 + fat * 0.55)
+            let tailMax = (profile.tailBase + profile.tailWidth) * f.spec.tailFlare * 1.35
+            let finMax = bodyMax * 0.85 + profile.pecReach * f.spec.finStyle.reachMultiplier * 1.35 + profile.pecWidth * f.spec.finStyle.widthMultiplier
+            let maxExtent = max(bodyMax, max(tailMax, finMax))
+            let reach = isLegacy ? L * 0.27 : max(L * 0.27, L * (maxExtent + 0.06))
+            let skipMid = isLegacy ? 0.15 : max(0.15, bodyMax + profile.pelReach * f.spec.finStyle.reachMultiplier + 0.03)
+            let skipFull = isLegacy ? 0.26 : max(0.26, maxExtent + 0.03)
             let c0 = max(0, Int((max(x0 - reach, 0) / cw).rounded(.down))), c1 = min(cols - 1, Int((min(x1 + reach, vw) / cw).rounded(.down)))
             let r0 = max(0, Int((max(y0 - reach, 0) / ch).rounded(.down))), r1 = min(rows - 1, Int((min(y1 + reach, vh) / ch).rounded(.down)))
             if c0 > c1 || r0 > r1 { continue }
             let depth = lerp(f.depth, 1, f.rise * 0.85)
-            let Kc = P.koi[f.colour]!, alphaBase = (P.dark ? 0.82 : 0.9) * (0.55 + 0.45 * depth) * f.seen
+            let Kc: Scheme
+            if f.spec.baseColor == nil && f.spec.accentColor == nil && f.spec.spotColor == nil,
+               let preset = f.spec.palettePreset, let exact = P.koi[preset] {
+                Kc = exact
+            } else {
+                Kc = f.spec.resolvedScheme(in: P)
+            }
+            let alphaBase = (P.dark ? 0.82 : 0.9) * (0.55 + 0.45 * depth) * f.seen
             var r = [Double](repeating: 0, count: GPUFrame.fishStride)
             r[0] = L; r[1] = sm.arcTotal; r[2] = flareL; r[3] = flareR
             r[4] = Double(c0); r[5] = Double(c1); r[6] = Double(r0); r[7] = Double(r1)
@@ -67,6 +88,29 @@ extension Pond {
             for j in 0..<63 { r[48 + j] = sm.seg[j] }
             for (j, p) in f.marks.red.prefix(4).enumerated() { r[111 + j * 4] = p.s; r[112 + j * 4] = p.v; r[113 + j * 4] = p.rs; r[114 + j * 4] = p.rv }
             for (j, p) in f.marks.black.prefix(6).enumerated() { r[127 + j * 4] = p.s; r[128 + j * 4] = p.v; r[129 + j * 4] = p.rs; r[130 + j * 4] = p.rv }
+            r[152] = profile.snoutWidth
+            r[153] = profile.midWidth
+            r[154] = profile.bodyEnd
+            r[155] = profile.tailWidth
+            r[156] = profile.tailFork
+            r[157] = f.spec.widthScale
+            r[158] = fat
+            r[159] = f.spec.tailFlare
+            r[160] = f.spec.effectiveBarbelLen
+            r[161] = profile.hasRidge ? 1 : 0
+            r[162] = profile.hasPelvic ? 1 : 0
+            r[163] = profile.eyeScale
+            r[164] = profile.pecRoot
+            r[165] = profile.pelRoot
+            r[166] = Double(f.spec.pattern.gpuCode)
+            r[167] = f.spec.translucent ? 1 : 0
+            r[168] = f.spec.shimmer ? 1 : 0
+            r[169] = f.phase
+            r[170] = profile.tailStart
+            r[171] = profile.tailBase
+            r[172] = skipMid
+            r[173] = skipFull
+            r[174] = Double(shapeMode)
             g.fish += r.map(Float.init)
             g.nFish += 1
         }

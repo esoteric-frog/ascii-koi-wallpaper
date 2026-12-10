@@ -11,6 +11,10 @@ import ServiceManagement
 final class App: NSObject, NSApplicationDelegate {
     let waters = ["pond", "black", "light"]
     let prefs = UserDefaults.standard
+    let store = PondStore()
+    var pondState = SavedPondState.empty()
+    let studio = PondStudioController()
+
     var windows: [(NSScreen, NSWindow, PondView)] = []
     var item: NSStatusItem!
     var lastFeed = Date.distantPast
@@ -24,13 +28,16 @@ final class App: NSObject, NSApplicationDelegate {
     var fps: Int { prefs.integer(forKey: "fps") > 0 ? prefs.integer(forKey: "fps") : 30 }
     var still: Bool { prefs.bool(forKey: "still") }
     var water: String { waters.contains(prefs.string(forKey: "water") ?? "") ? prefs.string(forKey: "water")! : "pond" }
+    var nameDisplayMode: NameDisplayMode { NameDisplayMode.current }
 
     func applicationDidFinishLaunching(_ n: Notification) {
+        pondState = store.load()
+        wireStudio()
         build()
         NotificationCenter.default.addObserver(self, selector: #selector(build),
             name: NSApplication.didChangeScreenParametersNotification, object: nil)
         // Mouse-only global monitor: needs no Accessibility permission.
-        NSEvent.addGlobalMonitorForEvents(matching: .leftMouseDown) { [weak self] _ in self?.click() }
+        NSEvent.addGlobalMonitorForEvents(matching: .leftMouseDown) { [weak self] event in self?.click(event) }
         item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         item.button?.title = "🐟"
         menu()
@@ -46,6 +53,11 @@ final class App: NSObject, NSApplicationDelegate {
             guard let self else { return }
             tick += 1
             if !self.still || Date() < self.swimUntil || tick % 7 == 0 { self.watch() }
+        }
+        // Periodic wall-clock hunger/fatness update and rare visitor scheduler (every 30s, or 2s in KOI_RARE_TEST).
+        let rareTickInterval = ProcessInfo.processInfo.environment["KOI_RARE_TEST"] == "1" ? 2.0 : 30.0
+        Timer.scheduledTimer(withTimeInterval: rareTickInterval, repeats: true) { [weak self] _ in
+            self?.periodicCareAndRareTick(interval: rareTickInterval)
         }
         let ws = NSWorkspace.shared.notificationCenter
         for n in [NSWorkspace.didActivateApplicationNotification, NSWorkspace.activeSpaceDidChangeNotification,
@@ -90,6 +102,8 @@ final class App: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ n: Notification) {
+        syncCareFromPonds()
+        store.save(pondState)
         let saved = prefs.dictionary(forKey: "originalDesktop") as? [String: String] ?? [:]
         var left = saved
         for s in NSScreen.screens {
@@ -108,7 +122,14 @@ final class App: NSObject, NSApplicationDelegate {
             i.target = self
             if let on { i.state = on ? .on : .off }
         }
+        add("Pond Studio...", #selector(openStudio), nil, ",")
+        m.addItem(.separator())
         add("Browsing Mode", #selector(toggleBrowsing), browsing, "b")
+        m.addItem(.separator())
+        for mode in NameDisplayMode.allCases {
+            add(mode.menuTitle, #selector(pickNameMode(_:)), mode == nameDisplayMode)
+            m.items.last!.representedObject = mode.rawValue
+        }
         m.addItem(.separator())
         for (n, w) in waters.enumerated() {
             add(w.capitalized + " Water", #selector(pickWater(_:)), w == water, "\(n + 1)")
@@ -134,25 +155,230 @@ final class App: NSObject, NSApplicationDelegate {
     }
 
     @objc func build() {
+        syncCareFromPonds()
         for (_, w, v) in windows { v.covered = true; w.close() }
         shown = [:]
+        let currentWater = Water.named(water)
+        let currentMode = nameDisplayMode
         windows = NSScreen.screens.map { s in
             let w = NSWindow(contentRect: s.frame, styleMask: .borderless, backing: .buffered, defer: false)
             w.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle]
             w.isReleasedWhenClosed = false
             w.setFrame(s.frame, display: false)
-            let v = PondView(frame: NSRect(origin: .zero, size: s.frame.size), water: Water.named(water), scale: PondView.prefScale)
+            let v = PondView(frame: NSRect(origin: .zero, size: s.frame.size), water: currentWater, scale: PondView.prefScale)
             v.autoresizingMask = [.width, .height]
             v.swim = Double(swim); v.still = still; v.fps = fps
+            v.nameDisplayMode = currentMode
             v.covered = true // the watcher shows it once it knows the desktop is visible
+            wirePondCallbacks(v)
             w.contentView = v
             if ProcessInfo.processInfo.environment["KOI_FPS"] != nil { v.onFrame = { [weak self] in self?.count(s) } }
             return (s, w, v)
         }
+        syncRosters()
         applyBrowsing()
         for (_, _, v) in windows { v.start() }
         fillDesktop()
         watch()
+        refreshStudio()
+    }
+
+    private func wirePondCallbacks(_ view: PondView) {
+        view.onRequestName = { [weak self, weak view] fishId, currentName, subtitle, screenPoint in
+            guard let self, let view else { return }
+            NamePromptPanel.present(at: screenPoint, currentName: currentName, subtitle: subtitle) { [weak self, weak view] newName in
+                guard let self, let view else { return }
+                self.applyFishName(fishId: fishId, in: view, newName: newName)
+            }
+        }
+        view.onCatchRare = { [weak self, weak view] rareFishId, screenPoint in
+            guard let self, let view else { return }
+            guard let trophy = view.pond.catchRareVisitor(id: rareFishId, state: &self.pondState) else { return }
+            self.store.save(self.pondState)
+            self.refreshStudio()
+            let title = trophy.rareId.flatMap { RareCatalog.def(id: $0)?.title } ?? "Rare Fish"
+            NamePromptPanel.present(
+                at: screenPoint,
+                currentName: title,
+                subtitle: "Rare catch! Name your \(title)"
+            ) { [weak self, weak view] newName in
+                guard let self, let view else { return }
+                self.applyFishName(fishId: trophy.id, in: view, newName: newName)
+            }
+        }
+        view.onCareChanged = { [weak self] in
+            guard let self else { return }
+            self.syncCareFromPonds()
+            self.store.save(self.pondState)
+            self.refreshStudio()
+        }
+    }
+
+    private func wireStudio() {
+        studio.model.onSaveFish = { [weak self] spec in
+            guard let self else { return }
+            var clean = spec
+            clean.rareId = nil
+            clean.inPond = true
+            if let idx = self.pondState.customFish.firstIndex(where: { $0.id == clean.id && $0.rareId == nil }) {
+                self.pondState.customFish[idx] = clean
+            } else {
+                self.pondState.addCustomFish(clean)
+            }
+            if let name = clean.name, !name.isEmpty {
+                if self.pondState.careByFishId[clean.id] == nil {
+                    self.pondState.careByFishId[clean.id] = FishCareState(lastFedAt: Date().timeIntervalSince1970)
+                }
+            } else {
+                self.pondState.careByFishId[clean.id] = nil
+            }
+            self.store.save(self.pondState)
+            self.syncRosters()
+            self.refreshStudio()
+        }
+        studio.model.onRenameFish = { [weak self] fishId, newName in
+            guard let self else { return }
+            self.renameSavedFish(id: fishId, newName: newName)
+        }
+        studio.model.onRemoveFish = { [weak self] fishId in
+            guard let self else { return }
+            self.pondState.customFish.removeAll { $0.id == fishId && $0.rareId == nil }
+            self.pondState.careByFishId[fishId] = nil
+            self.store.save(self.pondState)
+            self.syncRosters()
+            self.refreshStudio()
+        }
+        studio.model.onFeedFish = { [weak self] fishId in
+            guard let self else { return }
+            for (_, _, v) in self.windows {
+                if v.pond.fishSnapshots().contains(where: { $0.id == fishId }) {
+                    v.pond.feedFishDirectly(id: fishId)
+                    self.swimUntil = self.swim > 0 ? Date().addingTimeInterval(Double(self.swim)) : .distantFuture
+                    v.wake(12)
+                    v.dirty = true
+                    break
+                }
+            }
+        }
+        studio.model.onToggleRareInPond = { [weak self] rareId, isOn in
+            guard let self else { return }
+            guard let idx = self.pondState.customFish.firstIndex(where: { $0.rareId == rareId }) else { return }
+            self.pondState.customFish[idx].inPond = isOn
+            self.store.save(self.pondState)
+            self.syncRosters()
+            self.refreshStudio()
+        }
+        studio.model.onBackgroundCountChanged = { [weak self] count in
+            guard let self else { return }
+            self.pondState.backgroundFishCount = max(0, min(14, count))
+            self.store.save(self.pondState)
+            self.syncRosters()
+            self.refreshStudio()
+        }
+    }
+
+    private func syncRosters() {
+        guard !windows.isEmpty else { return }
+        let buckets = PondStore.distribute(pondState.customFish, across: windows.count)
+        let now = Date().timeIntervalSince1970
+        for (idx, (_, _, v)) in windows.enumerated() {
+            let bucket = idx < buckets.count ? buckets[idx] : []
+            v.pond.loadRoster(custom: bucket, backgroundCount: pondState.backgroundFishCount, care: pondState.careByFishId)
+            v.pond.applyWallClock(now: now)
+            v.dirty = true
+            v.wake(2)
+        }
+        syncCareFromPonds()
+    }
+
+    private func syncCareFromPonds() {
+        for (_, _, v) in windows {
+            for (id, care) in v.pond.careByFishId() {
+                pondState.careByFishId[id] = care
+            }
+        }
+    }
+
+    private func applyFishName(fishId: UUID, in view: PondView, newName: String?) {
+        let updated = view.pond.nameFish(id: fishId, name: newName)
+        syncCareFromPonds()
+        if let idx = pondState.customFish.firstIndex(where: { $0.id == fishId }) {
+            pondState.customFish[idx].name = updated?.name
+            if updated?.name == nil {
+                pondState.careByFishId[fishId] = nil
+            }
+        } else if let spec = updated, spec.name != nil {
+            pondState.addCustomFish(spec)
+        }
+        view.dirty = true
+        view.wake(2)
+        store.save(pondState)
+        refreshStudio()
+    }
+
+    private func renameSavedFish(id: UUID, newName: String?) {
+        let trimmed = newName?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let finalName = (trimmed?.isEmpty == true) ? nil : trimmed
+        if let idx = pondState.customFish.firstIndex(where: { $0.id == id }) {
+            pondState.customFish[idx].name = finalName
+        }
+        if let finalName, !finalName.isEmpty {
+            if pondState.careByFishId[id] == nil {
+                pondState.careByFishId[id] = FishCareState(lastFedAt: Date().timeIntervalSince1970)
+            }
+        } else {
+            pondState.careByFishId[id] = nil
+        }
+        for (_, _, v) in windows {
+            if v.pond.nameFish(id: id, name: finalName) != nil {
+                v.dirty = true
+                v.wake(2)
+            }
+        }
+        syncCareFromPonds()
+        store.save(pondState)
+        refreshStudio()
+    }
+
+    private func refreshStudio() {
+        studio.refresh(state: pondState, careByFishId: pondState.careByFishId, water: Water.named(water))
+    }
+
+    private func periodicCareAndRareTick(interval: Double) {
+        let now = Date().timeIntervalSince1970
+        let prevCare = pondState.careByFishId
+        let prevRareSec = pondState.activeSecondsSinceRare
+        let prevTarget = pondState.nextRareTargetSeconds
+
+        for (_, _, v) in windows {
+            v.pond.applyWallClock(now: now)
+        }
+        syncCareFromPonds()
+
+        let anyVisible = !locked && shown.values.contains(true)
+        let hasActiveVisitor = windows.contains { _, _, v in
+            v.pond.fishSnapshots().contains(where: \.isRareVisitor)
+        }
+        var spawnedRare = false
+        if anyVisible && !hasActiveVisitor,
+           let targetView = windows.first(where: { shown[$0.0.localizedName] == true })?.2 ?? windows.first?.2,
+           let def = targetView.pond.tickRareSchedule(activeDt: interval, state: &pondState) {
+            targetView.pond.spawnRareVisitor(def)
+            targetView.wake(15)
+            targetView.dirty = true
+            spawnedRare = true
+            log("spawned rare visitor \(def.id)")
+        }
+
+        if pondState.careByFishId != prevCare
+            || spawnedRare
+            || pondState.activeSecondsSinceRare != prevRareSec
+            || pondState.nextRareTargetSeconds != prevTarget {
+            store.save(pondState)
+        }
+        if pondState.careByFishId != prevCare || spawnedRare {
+            refreshStudio()
+        }
     }
 
     func applyBrowsing() {
@@ -162,6 +388,23 @@ final class App: NSObject, NSApplicationDelegate {
             w.ignoresMouseEvents = !browsing
             w.orderFront(nil)
         }
+    }
+
+    @objc func openStudio() {
+        refreshStudio()
+        studio.show()
+    }
+
+    @objc func pickNameMode(_ i: NSMenuItem) {
+        guard let raw = i.representedObject as? String,
+              let mode = NameDisplayMode(rawValue: raw) else { return }
+        NameDisplayMode.current = mode
+        for (_, _, v) in windows {
+            v.nameDisplayMode = mode
+            v.dirty = true
+            v.wake(1)
+        }
+        menu()
     }
 
     @objc func toggleStill() {
@@ -195,7 +438,9 @@ final class App: NSObject, NSApplicationDelegate {
         prefs.set(w, forKey: "water")
         fillDesktop()
         // the colours switch in one frame (the web page's ripple is not ported)
-        for (_, _, v) in windows { v.setWater(Water.named(w)) }
+        let waterObj = Water.named(w)
+        for (_, _, v) in windows { v.setWater(waterObj) }
+        refreshStudio()
         menu()
     }
 
@@ -268,18 +513,23 @@ final class App: NSObject, NSApplicationDelegate {
         return false
     }
 
-    /// Browsing Mode off: a click on bare desktop feeds. (In Browsing Mode the page
-    /// gets the click itself, and a global monitor never sees clicks on our own windows.)
-    func click() {
+    /// Browsing Mode off: a click on bare desktop feeds, names on double-click, or catches a rare visitor.
+    /// (In Browsing Mode the page gets the click itself, and a global monitor never sees clicks on our own windows.)
+    func click(_ event: NSEvent) {
         let p = NSEvent.mouseLocation
-        log("click at \(p) browsing=\(browsing) onDesktop=\(onDesktop(p))")
-        guard !browsing, Date().timeIntervalSince(lastFeed) > 0.4, onDesktop(p),
+        log("click at \(p) count=\(event.clickCount) browsing=\(browsing) onDesktop=\(onDesktop(p))")
+        guard !browsing, onDesktop(p),
               let (s, _, v) = windows.first(where: { $0.0.frame.contains(p) }) else { return }
-        lastFeed = Date()
-        swimUntil = swim > 0 ? Date().addingTimeInterval(Double(swim)) : .distantFuture  // fast cover checks while swimming
         let x = p.x - s.frame.minX, y = s.frame.maxY - p.y
-        v.feed(x, y)
-        log("feed \(x),\(y)")
+        let hit = v.pond.hitTest(x: x, y: y)
+        let bypassThrottle = (event.clickCount == 2) || (hit?.isRareVisitor == true)
+        if !bypassThrottle && Date().timeIntervalSince(lastFeed) <= 0.4 { return }
+        if bypassThrottle { v.fedAt = 0 }
+        if v.handleClick(x: x, y: y, clickCount: event.clickCount, screenPoint: p) {
+            if !bypassThrottle { lastFeed = Date() }
+            swimUntil = swim > 0 ? Date().addingTimeInterval(Double(swim)) : .distantFuture
+            log("handleClick \(x),\(y) count=\(event.clickCount)")
+        }
     }
 
     /// One line per click in ~/Library/Logs/KoiWallpaper.log (to see why a click did or did not feed).

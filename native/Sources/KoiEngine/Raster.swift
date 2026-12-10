@@ -11,6 +11,7 @@ extension Pond {
         // per segment, from the Float32 spine: ax, ay, sx, sy, len2 (|| 1), len, arc
         var seg = [Double](repeating: 0, count: (N - 1) * 7)
         var finsL = Fins(flare: 1), finsR = Fins(flare: 1)
+        var isLegacy = true
         mutating func prepare() {
             for n in 0..<(N - 1) {
                 let ax = Double(spine[n * 2]), ay = Double(spine[n * 2 + 1]), sx = Double(spine[n * 2 + 2]) - ax, sy = Double(spine[n * 2 + 3]) - ay
@@ -20,8 +21,8 @@ extension Pond {
             }
         }
 
-        // pond.js:338-354
-        @inline(__always) mutating func sample(_ px: Double, _ py: Double, _ L: Double, _ flareL: Double, _ flareR: Double, _ from: Int = 0, _ to: Int = N - 2) -> Bool {
+        // pond.js:338-354 (zero-overhead legacy path)
+        @inline(__always) mutating func sampleLegacy(_ px: Double, _ py: Double, _ L: Double, _ from: Int = 0, _ to: Int = N - 2) -> Bool {
             var best = Double.infinity, bs = 0.0, sign = 1.0, past = 0.0, ahead = 0.0, lateral = 0.0
             var n = from
             while n <= to {
@@ -41,18 +42,47 @@ extension Pond {
             D = best.squareRoot(); S = bs; V = D * sign
             return classify(bs, D / L, past / L, sign > 0 ? finsL : finsR, ahead / L, lateral / L, &hit)
         }
+
+        // Custom species/fatness path
+        @inline(__always) mutating func sample(_ px: Double, _ py: Double, _ L: Double, _ flareL: Double, _ flareR: Double, _ f: Fish, _ from: Int = 0, _ to: Int = N - 2) -> Bool {
+            var best = Double.infinity, bs = 0.0, sign = 1.0, past = 0.0, ahead = 0.0, lateral = 0.0
+            var n = from
+            while n <= to {
+                let o = n * 7, ax = seg[o], ay = seg[o + 1], sx = seg[o + 2], sy = seg[o + 3], len2 = seg[o + 4]
+                let raw = ((px - ax) * sx + (py - ay) * sy) / len2, u = clamp(raw, 0, 1)
+                let ex = px - ax - sx * u, ey = py - ay - sy * u
+                let d2 = ex * ex + ey * ey
+                if d2 < best {
+                    let len = seg[o + 5], cross = sx * (py - ay) - sy * (px - ax)
+                    best = d2; bs = (seg[o + 6] + u * len) / arcTotal; sign = cross >= 0 ? 1 : -1
+                    past = n == N - 2 ? max(0, raw - 1) * len : 0
+                    ahead = n == 0 ? max(0, -raw) * len : 0
+                    lateral = abs(cross) / len; TX = sx / len; TY = sy / len; SEG = n
+                }
+                n += 1
+            }
+            D = best.squareRoot(); S = bs; V = D * sign
+            return sampleCustom(bs, D / L, past / L, sign > 0 ? finsL : finsR, ahead / L, lateral / L, f)
+        }
+
+        @inline(never) mutating func sampleCustom(_ s: Double, _ a: Double, _ past: Double, _ fins: Fins, _ ahead: Double, _ lateral: Double, _ f: Fish) -> Bool {
+            classify(s, a, past, fins, ahead, lateral, profile: f.spec.species.profile, widthScale: f.spec.widthScale, fatness: f.fatness, tailFlare: f.spec.tailFlare, hasBarbels: f.spec.hasBarbels, shapeMode: f.spec.species.shapeMode, &hit)
+        }
     }
 
     // pond.js:357-439
     func rasterize(_ f: Fish, _ sm: inout Sampler, _ dimAt: (Double, Double) -> Double) {
         let k = K, hx = headX(f), hy = headY(f), L = f.L0 * k
         let swim = 0.25 + 0.9 * f.beat
+        let profile = f.spec.species.profile
+        let fat = f.fatness
+        let isLegacy = f.spec.species == .koi && f.spec.widthScale == 1 && fat == 0 && f.spec.tailFlare == 1 && f.spec.finStyle == .standard && f.spec.hasBarbels
         for n in 0..<N {
             let s = Double(n) / Double(N - 1), a = max(0, n - 1), b = min(N - 1, n + 1)
             var tx = Double(f.nodes[a * 2]) - Double(f.nodes[b * 2]), ty = Double(f.nodes[a * 2 + 1]) - Double(f.nodes[b * 2 + 1])
             var tl = hypot(tx, ty); if tl == 0 { tl = 1 }
             tx /= tl; ty /= tl
-            let off = L * 0.045 * (0.05 + 0.95 * pow(s, 2.2)) * swim * jsin(f.phase - s * 4.6)
+            let off = L * profile.waveAmp * (0.05 + 0.95 * pow(s, 2.2)) * swim * jsin(f.phase - s * 4.6)
             sm.spine[n * 2] = Float(hx + Double(f.nodes[n * 2]) * k - ty * off)
             sm.spine[n * 2 + 1] = Float(hy + Double(f.nodes[n * 2 + 1]) * k + tx * off)
         }
@@ -62,41 +92,140 @@ extension Pond {
         }
         sm.arcTotal = Double(sm.arc[N - 1]); if sm.arcTotal == 0 { sm.arcTotal = 1 }
         let bank = clamp(f.turn * 0.5, -0.3, 0.3), scull = 0.15 * (1 - f.beat) * jsin(f.phase * 0.5)
-        let flareL = 1 + scull - bank, flareR = 1 - scull + bank
-        sm.finsL = Fins(flare: flareL); sm.finsR = Fins(flare: flareR); sm.prepare()
+        let isFrog = f.spec.species == .frog
+        let frogFlare = clamp(0.68 + 0.72 * f.kick, 0.65, 1.85)
+        let flareL = isFrog ? frogFlare : (1 + scull - bank)
+        let flareR = isFrog ? frogFlare : (1 - scull + bank)
+        sm.isLegacy = isLegacy
+        let shapeMode = f.spec.species.shapeMode
+        if isLegacy {
+            sm.finsL = Fins(flare: flareL); sm.finsR = Fins(flare: flareR)
+        } else {
+            sm.finsL = Fins(flare: flareL, profile: profile, finStyle: f.spec.finStyle, widthScale: f.spec.widthScale, fatness: fat, shapeMode: shapeMode)
+            sm.finsR = Fins(flare: flareR, profile: profile, finStyle: f.spec.finStyle, widthScale: f.spec.widthScale, fatness: fat, shapeMode: shapeMode)
+        }
+        sm.prepare()
         var x0 = Double.infinity, y0 = Double.infinity, x1 = -Double.infinity, y1 = -Double.infinity
         for n in 0..<N {
             x0 = min(x0, Double(sm.spine[n * 2])); x1 = max(x1, Double(sm.spine[n * 2]))
             y0 = min(y0, Double(sm.spine[n * 2 + 1])); y1 = max(y1, Double(sm.spine[n * 2 + 1]))
         }
-        let reach = L * 0.27
+        let bodyMax = max(0.03, profile.maxHalfWidth) * f.spec.widthScale * (1.0 + fat * 0.55)
+        let tailMax = (profile.tailBase + profile.tailWidth) * f.spec.tailFlare * 1.35
+        let finMax = bodyMax * 0.85 + profile.pecReach * f.spec.finStyle.reachMultiplier * 1.35 + profile.pecWidth * f.spec.finStyle.widthMultiplier
+        let maxExtent = max(bodyMax, max(tailMax, finMax))
+        let reach = isLegacy ? L * 0.27 : max(L * 0.27, L * (maxExtent + 0.06))
+        let skipMid = isLegacy ? 0.15 : max(0.15, bodyMax + profile.pelReach * f.spec.finStyle.reachMultiplier + 0.03)
+        let skipFull = isLegacy ? 0.26 : max(0.26, maxExtent + 0.03)
         let c0 = max(0, Int((max(x0 - reach, 0) / cw).rounded(.down))), c1 = min(cols - 1, Int((min(x1 + reach, vw) / cw).rounded(.down)))
         let r0 = max(0, Int((max(y0 - reach, 0) / ch).rounded(.down))), r1 = min(rows - 1, Int((min(y1 + reach, vh) / ch).rounded(.down)))
         if c0 > c1 || r0 > r1 { return }
         let diag = hypot(cw, ch)
         let depth = lerp(f.depth, 1, f.rise * 0.85)
-        let Kc = P.koi[f.colour]!, alphaBase = (P.dark ? 0.82 : 0.9) * (0.55 + 0.45 * depth) * f.seen
+        let Kc: Scheme
+        if f.spec.baseColor == nil && f.spec.accentColor == nil && f.spec.spotColor == nil,
+           let preset = f.spec.palettePreset, let exact = P.koi[preset] {
+            Kc = exact
+        } else {
+            Kc = f.spec.resolvedScheme(in: P)
+        }
+        let alphaBase = (P.dark ? 0.82 : 0.9) * (0.55 + 0.45 * depth) * f.seen
+        let isTranslucent = f.spec.translucent
+        let hasShimmer = f.spec.shimmer
+        let pattern = f.spec.pattern
+        let widthScale = f.spec.widthScale
+        let bodyEnd = profile.bodyEnd
+        let isClassicPattern = pattern == .kohaku || pattern == .sanke || pattern == .tancho
+        let fSeed = f.seed
+        let fMarks = f.marks
+        let fSeen = f.seen
         let sdc = 1 + Int(jsRound(depth * 2)), sdr = 1 + Int(jsRound(depth))
         let lx = -0.6, ly = -0.8
         let white: RGB = [255, 255, 255]
+        let shimmerPhase = hasShimmer ? (t * 0.9).truncatingRemainder(dividingBy: 2 * Double.pi) : 0
+        if isLegacy && isClassicPattern && !isTranslucent && !hasShimmer {
+            for r in r0...r1 {
+                var c = c0
+                while c <= c1 {
+                    defer { c += 1 }
+                    let x = Double(c) * cw, y = Double(r) * ch
+                    let got = sm.sampleLegacy(x + cw / 2, y + ch / 2, L)
+                    if !got && sm.D > L * (sm.S > 0.4 && sm.S < 0.62 ? 0.15 : 0.26) + diag {
+                        c += max(0, Int(((sm.D - L * 0.26 - diag) / cw).rounded(.down))); continue
+                    }
+                    var kind = sm.hit.kind, across = sm.hit.across, rs = sm.hit.rs, ra = sm.hit.ra, s = sm.S, v = sm.V, tx = sm.TX, ty = sm.TY
+                    let from = max(0, sm.SEG - 2), to = min(N - 2, sm.SEG + 2)
+                    var hits = got ? 1 : 0
+                    let deep = got && kind == 1 && s > 0.05 && s < 0.7 && halfW(s) * L - sm.D > diag * 0.4
+                    if deep { hits = 5 }
+                    var q = 0
+                    while !deep && q < SUB.count {
+                        defer { q += 2 }
+                        if !sm.sampleLegacy(x + SUB[q] * cw, y + SUB[q + 1] * ch, L, from, to) { continue }
+                        if hits == 0 { kind = sm.hit.kind; across = sm.hit.across; rs = sm.hit.rs; ra = sm.hit.ra; s = sm.S; v = sm.V; tx = sm.TX; ty = sm.TY }
+                        hits += 1
+                    }
+                    if hits == 0 { continue }
+                    let cover = Double(hits) / 5, i = r * cols + c, dim = dimAt(x + cw / 2, y + ch / 2)
+                    let side: Double = v >= 0 ? 1 : -1
+                    var tile: RGB? = nil, tA = 0.0, g: Character = " ", gC: RGB? = nil, gA = 0.0
+                    if kind == 5 {
+                        g = Character(lineGlyph(tx, ty)); gC = Kc.fin; gA = 0.7 * alphaBase
+                    } else if kind == 2 {
+                        let nx = -ty * side, ny = tx * side
+                        g = Character(lineGlyph(rs * tx + ra * nx, rs * ty + ra * ny))
+                        tile = Kc.fin; tA = (P.dark ? 0.26 : 0.42) * cover * alphaBase
+                        gC = mul(Kc.fin, P.dark ? 1.1 : 0.8); gA = (P.dark ? 0.55 : 0.6) * alphaBase
+                    } else {
+                        let nz = max(0, 1 - across * across).squareRoot()
+                        let nxs = -ty * side * across, nys = tx * side * across
+                        let gl = sstep(0.62, 0.96, caus(x + cw / 2, y + ch / 2)) * nz
+                        let lit = clamp(0.76 + 0.26 * nz + 0.2 * (nxs * lx + nys * ly) + 0.3 * gl, 0.62, 1.34)
+                        let sk = kind == 3 ? -1 : skin(seed: fSeed, marks: fMarks, s, v / L, across)
+                        let base = kind == 3 ? P.eye : sk == 1 ? Kc.red : sk == 2 ? Kc.black : Kc.white
+                        let tl = mul(base, lit)
+                        tile = tl; tA = (cover >= 0.6 ? 1 : cover * 1.4) * alphaBase
+                        if kind != 3 {
+                            tintRGB[i] = pack(tl)
+                            tintA[i] = Float(tA * (sk == 1 ? 1 : sk == 2 ? (P.dark ? 0.4 : 0.6) : (P.dark ? 0.7 : 0.25)) * (1 + 0.6 * gl))
+                        }
+                        if kind == 3 { g = "o"; gC = Kc.white; gA = 0.95 * alphaBase }
+                        else {
+                            let idx = Int(clamp(1 + jsRound((1.08 - lit) / 0.46 * 6) + (kind == 4 ? 2 : 0), 1, Double(RAMP.count - 1)))
+                            g = RAMP[idx]; gC = mul(base, P.dark ? (sk == 0 ? 0.55 : 1.35) : 0.5); gA = 0.62 * alphaBase
+                            if gl > 0.5 && kind != 4 { g = "*"; gC = mixC(base, white, 0.75); gA = (0.45 + 0.4 * gl) * alphaBase }
+                        }
+                        if cover >= 0.6 {
+                            let si = (r + sdr) * cols + (c + sdc)
+                            if r + sdr < rows && c + sdc < cols { shade[si] = Float(max(Double(shade[si]), (P.dark ? 0.55 : 0.22) * (0.5 + 0.5 * depth) * dim * fSeen)) }
+                        }
+                    }
+                    if tileA[i] == 0 && glyphA[i] == 0 { touched.append(i) }
+                    if let tl = tile { tileRGB[i] = pack(tl); tileA[i] = Float(tA * dim) }
+                    if let gc = gC { glyphRGB[i] = pack(gc); glyphA[i] = Float(gA * dim); glyphCode[i] = UInt16(g.utf16.first!) }
+                }
+            }
+            return
+        }
         for r in r0...r1 {
             var c = c0
             while c <= c1 {
                 defer { c += 1 }
                 let x = Double(c) * cw, y = Double(r) * ch
-                let got = sm.sample(x + cw / 2, y + ch / 2, L, flareL, flareR)
-                if !got && sm.D > L * (sm.S > 0.4 && sm.S < 0.62 ? 0.15 : 0.26) + diag {
-                    c += max(0, Int(((sm.D - L * 0.26 - diag) / cw).rounded(.down))); continue
+                let got = sm.sample(x + cw / 2, y + ch / 2, L, flareL, flareR, f)
+                if !got && sm.D > L * (sm.S > 0.4 && sm.S < 0.62 ? skipMid : skipFull) + diag {
+                    c += max(0, Int(((sm.D - L * skipFull - diag) / cw).rounded(.down))); continue
                 }
                 var kind = sm.hit.kind, across = sm.hit.across, rs = sm.hit.rs, ra = sm.hit.ra, s = sm.S, v = sm.V, tx = sm.TX, ty = sm.TY
                 let from = max(0, sm.SEG - 2), to = min(N - 2, sm.SEG + 2)
                 var hits = got ? 1 : 0
-                let deep = got && kind == 1 && s > 0.05 && s < 0.7 && halfW(s) * L - sm.D > diag * 0.4
+                let hwDeep = isLegacy ? halfW(s) : halfW(s, profile: profile, widthScale: widthScale, fatness: fat, shapeMode: shapeMode)
+                let deep = got && kind == 1 && s > 0.05 && s < (bodyEnd - 0.06) && hwDeep * L - sm.D > diag * 0.4
                 if deep { hits = 5 }
                 var q = 0
                 while !deep && q < SUB.count {
                     defer { q += 2 }
-                    if !sm.sample(x + SUB[q] * cw, y + SUB[q + 1] * ch, L, flareL, flareR, from, to) { continue }
+                    if !sm.sample(x + SUB[q] * cw, y + SUB[q + 1] * ch, L, flareL, flareR, f, from, to) { continue }
                     if hits == 0 { kind = sm.hit.kind; across = sm.hit.across; rs = sm.hit.rs; ra = sm.hit.ra; s = sm.S; v = sm.V; tx = sm.TX; ty = sm.TY }
                     hits += 1
                 }
@@ -109,17 +238,24 @@ extension Pond {
                 } else if kind == 2 {
                     let nx = -ty * side, ny = tx * side
                     g = Character(lineGlyph(rs * tx + ra * nx, rs * ty + ra * ny))
-                    tile = Kc.fin; tA = (P.dark ? 0.26 : 0.42) * cover * alphaBase
+                    tile = Kc.fin; tA = (P.dark ? 0.26 : 0.42) * cover * alphaBase * (isTranslucent ? 0.45 : 1.0)
                     gC = mul(Kc.fin, P.dark ? 1.1 : 0.8); gA = (P.dark ? 0.55 : 0.6) * alphaBase
                 } else {
                     let nz = max(0, 1 - across * across).squareRoot()
                     let nxs = -ty * side * across, nys = tx * side * across
                     let gl = sstep(0.62, 0.96, caus(x + cw / 2, y + ch / 2)) * nz
                     let lit = clamp(0.76 + 0.26 * nz + 0.2 * (nxs * lx + nys * ly) + 0.3 * gl, 0.62, 1.34)
-                    let sk = kind == 3 ? -1 : skin(seed: f.seed, marks: f.marks, s, v / L, across)
+                    let sk: Int
+                    if kind == 3 {
+                        sk = -1
+                    } else if isLegacy && isClassicPattern {
+                        sk = skin(seed: fSeed, marks: fMarks, s, v / L, across)
+                    } else {
+                        sk = skin(seed: fSeed, marks: fMarks, pattern: pattern, s, v / L, across, bodyEnd: bodyEnd)
+                    }
                     let base = kind == 3 ? P.eye : sk == 1 ? Kc.red : sk == 2 ? Kc.black : Kc.white
                     let tl = mul(base, lit)
-                    tile = tl; tA = (cover >= 0.6 ? 1 : cover * 1.4) * alphaBase
+                    tile = tl; tA = (cover >= 0.6 ? 1 : cover * 1.4) * alphaBase * (isTranslucent && kind != 3 ? 0.34 : 1.0)
                     if kind != 3 {
                         tintRGB[i] = pack(tl)
                         tintA[i] = Float(tA * (sk == 1 ? 1 : sk == 2 ? (P.dark ? 0.4 : 0.6) : (P.dark ? 0.7 : 0.25)) * (1 + 0.6 * gl))
@@ -128,11 +264,18 @@ extension Pond {
                     else {
                         let idx = Int(clamp(1 + jsRound((1.08 - lit) / 0.46 * 6) + (kind == 4 ? 2 : 0), 1, Double(RAMP.count - 1)))
                         g = RAMP[idx]; gC = mul(base, P.dark ? (sk == 0 ? 0.55 : 1.35) : 0.5); gA = 0.62 * alphaBase
+                        if isTranslucent && across > 0.72 { gA = 0.82 * alphaBase }
                         if gl > 0.5 && kind != 4 { g = "*"; gC = mixC(base, white, 0.75); gA = (0.45 + 0.4 * gl) * alphaBase }
+                        if hasShimmer && kind == 1 {
+                            let sh = h2i(Int32(c) &+ toInt32(fSeed), Int32(r))
+                            let wave = 0.5 + 0.5 * jsin(shimmerPhase * 2.0 + sh * 900.0)
+                            if sh < 0.08 && wave > 0.72 { g = "*"; gC = mixC(base, white, 0.85); gA = (0.65 + 0.3 * wave) * alphaBase }
+                        }
                     }
                     if cover >= 0.6 {
                         let si = (r + sdr) * cols + (c + sdc)
-                        if r + sdr < rows && c + sdc < cols { shade[si] = Float(max(Double(shade[si]), (P.dark ? 0.55 : 0.22) * (0.5 + 0.5 * depth) * dim * f.seen)) }
+                        let shadowMult = isTranslucent ? 0.35 : 1.0
+                        if r + sdr < rows && c + sdc < cols { shade[si] = Float(max(Double(shade[si]), (P.dark ? 0.55 : 0.22) * (0.5 + 0.5 * depth) * dim * fSeen * shadowMult)) }
                     }
                 }
                 if tileA[i] == 0 && glyphA[i] == 0 { touched.append(i) }

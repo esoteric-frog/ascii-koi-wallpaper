@@ -14,6 +14,9 @@ final class PondView: NSView {
     let exact = UserDefaults.standard.bool(forKey: "exact")
     /// `defaults write local.koi-wallpaper noClock -bool true`: the pond only, no clock, day or date
     let noClock = UserDefaults.standard.bool(forKey: "noClock")
+    let previewOnly: Bool
+    var effectiveNoClock: Bool { previewOnly || noClock }
+
     let metal = CAMetalLayer()
     var pond: Pond
     var water: Water
@@ -36,6 +39,23 @@ final class PondView: NSView {
     var wakeUntil = 0.0
     var dirty = true
 
+    // Name overlay + hover state
+    var nameDisplayMode: NameDisplayMode = NameDisplayMode.current {
+        didSet {
+            if nameDisplayMode != oldValue {
+                dirty = true
+            }
+        }
+    }
+    var hoverPoint: NSPoint?
+    private let nameLabels = NameLabelCache()
+    private var hoverTrackingArea: NSTrackingArea?
+
+    // Callbacks into App / PondStore
+    var onRequestName: ((_ fishId: UUID, _ currentName: String?, _ subtitle: String?, _ screenPoint: NSPoint) -> Void)?
+    var onCatchRare: ((_ rareFishId: UUID, _ screenPoint: NSPoint) -> Void)?
+    var onCareChanged: (() -> Void)?
+
     // the app's switches (main.swift sets them)
     var covered = false { didSet { if covered != oldValue { covered ? sleep() : resume() } } }
     var still = false { didSet { if !still { resume() } } }
@@ -48,11 +68,15 @@ final class PondView: NSView {
     static var prefScale: Double { let p = UserDefaults.standard.double(forKey: "dpr"); return p > 0 ? p : 1 }
     var scale: Double { PondView.prefScale }
 
-    init(frame: NSRect, water: Water, scale: Double) {
+    init(frame: NSRect, water: Water, scale: Double, previewOnly: Bool = false) {
+        self.previewOnly = previewOnly
         renderer = Renderer()!
         gpu = GPUPond(renderer: renderer)
         self.water = water
-        pond = Pond(width: frame.width, height: frame.height, dpr: scale, water: water)
+        pond = Pond(width: max(1, frame.width), height: max(1, frame.height), dpr: scale, water: water, most: previewOnly ? 3 : 14)
+        if previewOnly {
+            pond.previewCentered = true
+        }
         super.init(frame: frame)
         wantsLayer = true
         metal.device = renderer.device
@@ -69,6 +93,51 @@ final class PondView: NSView {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
     override var isFlipped: Bool { true }
 
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window != nil && !covered {
+            sizeToBounds()
+            resume()
+        } else if window == nil {
+            link?.invalidate()
+            link = nil
+            minuteTimer?.invalidate()
+            minuteTimer = nil
+        }
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let hoverTrackingArea {
+            removeTrackingArea(hoverTrackingArea)
+            self.hoverTrackingArea = nil
+        }
+        guard !previewOnly else { return }
+        let area = NSTrackingArea(
+            rect: bounds,
+            options: [.mouseMoved, .mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        hoverTrackingArea = area
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        guard !previewOnly else { return }
+        hoverPoint = convert(event.locationInWindow, from: nil)
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        guard !previewOnly else { return }
+        hoverPoint = convert(event.locationInWindow, from: nil)
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        guard !previewOnly else { return }
+        hoverPoint = nil
+    }
+
     // MARK: words (app.js:53-112)
 
     static let timeF: DateFormatter = { let f = DateFormatter(); f.locale = Locale(identifier: "en_GB"); f.dateFormat = "HH:mm"; return f }()
@@ -80,6 +149,10 @@ final class PondView: NSView {
     }
 
     func buildWords() {
+        if effectiveNoClock {
+            layout = nil
+            return
+        }
         let now = CACurrentMediaTime()
         let vw = bounds.width
         title.dpr = scale; dayMark.dpr = scale
@@ -95,17 +168,21 @@ final class PondView: NSView {
     // MARK: life cycle
 
     func start() {
-        current = words()
+        if !effectiveNoClock {
+            current = words()
+        }
         sizeToBounds()
         wakeUntil = CACurrentMediaTime() + 5 // let the title draw itself in (pond.js start)
         resume()
     }
 
     func sizeToBounds() {
+        let w = max(1.0, bounds.width)
+        let h = max(1.0, bounds.height)
         let s = scale
         metal.contentsScale = s
-        metal.drawableSize = CGSize(width: bounds.width * s, height: bounds.height * s)
-        pond.size(bounds.width, bounds.height, dpr: s)
+        metal.drawableSize = CGSize(width: w * s, height: h * s)
+        pond.size(w, h, dpr: s)
         buildWords()
         glowBig = []; glowChanged = true
         dirty = true
@@ -120,10 +197,20 @@ final class PondView: NSView {
     func setWater(_ w: Water) {
         water = w
         pond.setWater(w)
-        let img = DateLine.image(current.date, ink: rgb(water.ink), scale: scale)
-        dateTex = renderer.makeImage(width: img.w, height: img.h, premultiplied: img.px)
+        nameLabels.clear()
+        if !effectiveNoClock {
+            let img = DateLine.image(current.date, ink: rgb(water.ink), scale: scale)
+            dateTex = renderer.makeImage(width: img.w, height: img.h, premultiplied: img.px)
+        }
         lastWords = 0; dirty = true
         wake(3)
+    }
+
+    func setPreviewSpec(_ spec: FishSpec) {
+        pond.setPreviewFish(spec)
+        dirty = true
+        wakeUntil = .infinity
+        resume()
     }
 
     var awake: Bool { !still || CACurrentMediaTime() < wakeUntil }
@@ -140,7 +227,7 @@ final class PondView: NSView {
     func resume() {
         guard !covered, window != nil else { return }
         // minutes may have passed while covered or locked (no minute timer runs then)
-        if layout != nil, checkWords() { dirty = true }
+        if !effectiveNoClock, layout != nil, checkWords() { dirty = true }
         minuteTimer?.invalidate(); minuteTimer = nil
         if link == nil {
             let l = displayLink(target: self, selector: #selector(tick(_:)))
@@ -156,7 +243,7 @@ final class PondView: NSView {
         link?.invalidate(); link = nil
         if covered && wakeUntil == .infinity { wakeUntil = 0 } // an until-covered swim ends here
         minuteTimer?.invalidate(); minuteTimer = nil
-        if !covered {
+        if !covered && !effectiveNoClock {
             let wait = 60 - Date().timeIntervalSince1970.truncatingRemainder(dividingBy: 60) + 0.05
             minuteTimer = Timer.scheduledTimer(withTimeInterval: wait, repeats: false) { [weak self] _ in
                 guard let self else { return }
@@ -169,6 +256,7 @@ final class PondView: NSView {
 
     /// Rebuilds the words when the minute or the day changed. True if they did.
     func checkWords() -> Bool {
+        if effectiveNoClock { return false }
         // the words can only change when the minute does (or the time zone, which redraws on wake)
         let minute = (Date().timeIntervalSince1970 / 60).rounded(.down)
         if minute == wordsMinute { return false }
@@ -180,7 +268,15 @@ final class PondView: NSView {
 
     @objc func tick(_ l: CADisplayLink) {
         let now = CACurrentMediaTime()
-        if covered || (still && now > wakeUntil) {
+        if !previewOnly, nameDisplayMode == .onHover, !covered, let screen = window?.screen {
+            let p = NSEvent.mouseLocation
+            if screen.frame.contains(p) {
+                hoverPoint = NSPoint(x: p.x - screen.frame.minX, y: screen.frame.maxY - p.y)
+            } else {
+                hoverPoint = nil
+            }
+        }
+        if covered || (!previewOnly && still && now > wakeUntil) {
             // asleep: draw once if something changed, then stop the link
             if dirty && !covered { drawFrame(now, marksToo: true) }
             sleep()
@@ -188,9 +284,15 @@ final class PondView: NSView {
         }
         let dt = last == 0 ? 0 : min(max(0.05, 1.5 / Double(fps)), now - last)
         last = now
-        if dt > 0 { pond.advance(dt) }
+        if dt > 0 {
+            let careBefore = (!previewOnly && onCareChanged != nil) ? pond.careByFishId() : [:]
+            pond.advance(dt)
+            if !previewOnly, let onCareChanged, pond.careByFishId() != careBefore {
+                onCareChanged()
+            }
+        }
         // the words redraw at about 15 fps, like a sign (app.js:104)
-        let marks = (now - lastWords) * 1000 >= max(66, 1000 / Double(fps) - 8)
+        let marks = !effectiveNoClock && ((now - lastWords) * 1000 >= max(66, 1000 / Double(fps) - 8))
         if marks { lastWords = now; _ = checkWords() }
         drawFrame(now, marksToo: marks)
         onFrame?()
@@ -199,15 +301,47 @@ final class PondView: NSView {
     // MARK: drawing
 
     func drawFrame(_ now: Double, marksToo: Bool) {
-        guard let lay = layout, let drawable = metal.nextDrawable() else { return }
+        guard bounds.width > 0, bounds.height > 0, let drawable = metal.nextDrawable() else { return }
         dirty = false
         let s = scale
         let cb = renderer.makeCommandBuffer()
-        if noClock && s == s.rounded() {
-            gpu.encode(pond, dim: nil, into: drawable.texture, commandBuffer: cb)
-            cb.present(drawable); cb.commit()
+
+        if previewOnly {
+            if exact || s != s.rounded() {
+                renderer.draw(pond.render(dim: nil), scale: s, into: drawable.texture, clear: MTLClearColor(red: 0, green: 0, blue: 0, alpha: 1), commit: false, commandBuffer: cb)
+            } else {
+                gpu.encode(pond, dim: nil, into: drawable.texture, commandBuffer: cb)
+            }
+            cb.present(drawable)
+            cb.commit()
             return
         }
+
+        let nameLayers = nameLabels.layers(
+            for: pond.fishSnapshots(),
+            mode: nameDisplayMode,
+            hoverPoint: hoverPoint,
+            water: water,
+            scale: s,
+            viewportSize: bounds.size,
+            renderer: renderer
+        )
+
+        if effectiveNoClock {
+            if exact || s != s.rounded() {
+                renderer.draw(pond.render(dim: nil), scale: s, into: drawable.texture, clear: MTLClearColor(red: 0, green: 0, blue: 0, alpha: 1), commit: false, commandBuffer: cb)
+                if !nameLayers.isEmpty {
+                    renderer.composite(nameLayers, into: drawable.texture, commandBuffer: cb, load: true)
+                }
+            } else {
+                gpu.encode(pond, dim: nil, into: drawable.texture, commandBuffer: cb, layers: nameLayers)
+            }
+            cb.present(drawable)
+            cb.commit()
+            return
+        }
+
+        guard let lay = layout else { return }
         if marksToo || titleTex == nil { drawMarks(now, lay, cb) }
         var layers: [Renderer.Layer] = []
         func rect(_ x: Double, _ y: Double, _ w: Double, _ h: Double) -> CGRect { CGRect(x: x * s, y: y * s, width: w * s, height: h * s) }
@@ -221,6 +355,8 @@ final class PondView: NSView {
         if let t = titleTex { layers.append(.init(texture: t, rect: rect(lay.title.x, lay.title.y, title.size.w, title.size.h))) }
         if let t = tagTex { layers.append(.init(texture: t, rect: rect(lay.tag.x, lay.tag.y, dayMark.size.w, dayMark.size.h))) }
         if let d = dateTex { layers.append(.init(texture: d, rect: CGRect(x: (lay.date.x * s).rounded(), y: (lay.date.y * s).rounded(), width: Double(d.width), height: Double(d.height)))) }
+        layers.append(contentsOf: nameLayers)
+
         if exact || s != s.rounded() { // the GPU glyph table needs whole-pixel cell origins (scale 1, 2, 3)
             renderer.draw(pond.render(dim: lay.box), scale: s, into: drawable.texture, clear: MTLClearColor(red: 0, green: 0, blue: 0, alpha: 1), commit: false, commandBuffer: cb)
             renderer.composite(layers, into: drawable.texture, commandBuffer: cb, load: true)
@@ -278,15 +414,51 @@ final class PondView: NSView {
         }
     }
 
-    // MARK: input (Browsing Mode)
+    // MARK: input (Browsing Mode & Shared Click Routing)
 
-    override func mouseDown(with e: NSEvent) { clickFeed(e) }
-    override func rightMouseDown(with e: NSEvent) { clickFeed(e) }
     var fedAt = 0.0
-    func clickFeed(_ e: NSEvent) {
+
+    @discardableResult
+    func handleClick(x: Double, y: Double, clickCount: Int, screenPoint: NSPoint) -> Bool {
+        guard !previewOnly else { return false }
+        if let hit = pond.hitTest(x: x, y: y) {
+            if hit.isRareVisitor {
+                wake(10)
+                onCatchRare?(hit.id, screenPoint)
+                return true
+            }
+            if clickCount == 2 {
+                wake(5)
+                if let onRequestName {
+                    onRequestName(hit.id, hit.name, nil, screenPoint)
+                } else {
+                    NamePromptPanel.present(at: screenPoint, currentName: hit.name, subtitle: nil) { [weak self] newName in
+                        guard let self else { return }
+                        _ = self.pond.nameFish(id: hit.id, name: newName)
+                        self.dirty = true
+                        self.wake(2)
+                    }
+                }
+                return true
+            }
+        }
+        let now = CACurrentMediaTime()
+        if now - fedAt < 0.4 { return false }
+        fedAt = now
+        feed(x, y)
+        return true
+    }
+
+    override func mouseDown(with e: NSEvent) {
+        let p = convert(e.locationInWindow, from: nil)
+        let screenPoint = window?.convertPoint(toScreen: e.locationInWindow) ?? NSEvent.mouseLocation
+        handleClick(x: p.x, y: p.y, clickCount: e.clickCount, screenPoint: screenPoint)
+    }
+
+    override func rightMouseDown(with e: NSEvent) {
         let p = convert(e.locationInWindow, from: nil)
         let now = CACurrentMediaTime()
-        if now - fedAt < 0.5 { return } // app.js feedAt throttle
+        if now - fedAt < 0.4 { return }
         fedAt = now
         feed(p.x, p.y)
     }

@@ -41,9 +41,9 @@ public final class GPUPond {
     func resize(_ n: Int) {
         nCells = n
         cells = r.device.makeBuffer(length: max(1, n) * 48, options: .storageModeShared)
-        mask = r.device.makeBuffer(length: max(1, n) * 4, options: .storageModePrivate)
+        mask = r.device.makeBuffer(length: max(1, n) * 8, options: .storageModePrivate)
         sets = (0..<3).map { _ in (
-            r.device.makeBuffer(length: GPUFrame.fishStride * 4 * 32, options: .storageModeShared)!,
+            r.device.makeBuffer(length: GPUFrame.fishStride * 4 * GPUFrame.maxFish, options: .storageModeShared)!,
             r.device.makeBuffer(length: GPUFrame.ringStride * 4 * 256, options: .storageModeShared)!,
             r.device.makeBuffer(length: max(1, n) * 4, options: .storageModeShared)!,
             r.device.makeBuffer(length: max(1, n) * 4, options: .storageModeShared)!,
@@ -194,38 +194,119 @@ public final class GPUPond {
         float n2 = noiseO(x / 39 + G[21], int(G[20]), y / 52 + G[23], int(G[22]), 11);
         return 1 - min(1.0f, fabs(n1 - n2) * 5.5f);
     }
-    inline float halfW(float s) {
-        return s < 0.1 ? 0.118 * pow(sin(s / 0.1 * PI / 2), 0.6f)
-             : s < 0.3 ? 0.118 + 0.02 * sstep(0.1, 0.3, s)
-             : 0.03 + 0.108 * (1 - sstep(0.3, 0.76, s));
+    inline float halfW(float s, device const float* F) {
+        float snout = F[152], mid = F[153], bodyEnd = F[154], widthScale = F[157], fatness = F[158];
+        int shapeMode = int(F[174] + 0.5f);
+        float base = 0.0f;
+        if (shapeMode == 1) {
+            if (s < 0.14f) base = snout * pow(max(0.0f, sin(s / 0.14f * PI)), 0.55f);
+            else if (s < 0.21f) base = 0.044f;
+            else if (s <= 0.84f) base = mid * pow(max(0.0f, sin((s - 0.21f) / 0.63f * PI)), 0.56f);
+            else if (s <= bodyEnd) base = 0.024f * max(0.0f, 1.0f - (s - 0.84f) / max(0.01f, bodyEnd - 0.84f));
+        } else if (shapeMode == 2) {
+            if (s < 0.24f) base = snout * pow(max(0.0f, sin(s / 0.24f * PI / 2.0f)), 0.65f);
+            else if (s <= bodyEnd) {
+                float u = clamp((s - 0.08f) / max(0.01f, bodyEnd - 0.08f), 0.0f, 1.0f);
+                base = mid * pow(max(0.0f, sin(u * PI)), 0.55f);
+            }
+        } else if (shapeMode == 3) {
+            if (s < 0.14f) base = snout * pow(max(0.0f, sin(s / 0.14f * PI / 2.0f)), 0.8f);
+            else if (s < 0.44f) base = mid;
+            else if (s <= bodyEnd) {
+                float u = (s - 0.44f) / max(0.01f, bodyEnd - 0.44f);
+                float segWave = 0.88f + 0.12f * sin(s * 56.0f);
+                base = (0.098f - 0.046f * u) * segWave;
+            }
+        } else {
+            base = s < 0.1f ? snout * pow(sin(s / 0.1f * PI / 2.0f), 0.6f)
+                 : s < 0.3f ? snout + (mid - snout) * sstep(0.1f, 0.3f, s)
+                 : 0.03f + (mid - 0.03f) * (1.0f - sstep(0.3f, bodyEnd, s));
+        }
+        if (fatness <= 0.0f) return base * widthScale;
+        float headFade = sstep(0.05f, 0.20f, s);
+        float tailFade = 1.0f - sstep(0.48f, bodyEnd, s);
+        float maxBulge = (shapeMode == 1 || shapeMode == 3) ? 0.16f
+            : (shapeMode == 2 || mid >= 0.18f) ? 0.28f
+            : 0.40f;
+        float belly = 1.0f + fatness * maxBulge * headFade * tailFade;
+        return base * widthScale * belly;
     }
-    inline float tailW(float s) { return 0.028 + 0.165 * pow(sstep(0.72, 1, s), 0.85f); }
+    inline float tailW(float s, device const float* F) {
+        float tailWidth = F[155], tailFlare = F[159], tailStart = F[170], tailBase = F[171];
+        return (tailBase + tailWidth * pow(sstep(tailStart, 1.0f, s), 0.85f)) * tailFlare;
+    }
     inline bool finT(float s, float a, float rootS, device const float* F, thread Hit& h) {
+        if (F[3] <= 0.0f || F[4] <= 0.0f) return false;
         float ds = s - rootS, da = a - F[0];
         float along = ds * F[1] + da * F[2] - F[3], perp = -ds * F[2] + da * F[1];
         float p = along / F[3], q = perp / F[4];
         if (p * p + q * q > 1) return false;
         h.kind = 2; h.rs = ds; h.ra = da; return true;
     }
-    inline bool classify(float s, float a, float past, float flare, device const float* fins, float ahead, float lateral, thread Hit& h) {
+    inline bool classify(float s, float a, float past, float flare, device const float* fins, float ahead, float lateral, device const float* F, thread Hit& h) {
         h.kind = 0; h.across = 1; h.rs = 1; h.ra = 0;
+        float barbelLen = F[160];
+        int shapeMode = int(F[174] + 0.5f);
         if (ahead > 0) {
-            if (ahead < 0.05 && fabs(lateral - (0.042 + ahead * 0.75)) < 0.015) { h.kind = 5; return true; }
+            if (shapeMode == 3) {
+                if (ahead < 0.22f) {
+                    float clawLat = 0.062f + 0.078f * sin(ahead / 0.22f * PI);
+                    float clawW = ahead > 0.08f ? 0.030f : 0.018f;
+                    if (fabs(lateral - clawLat) < clawW) {
+                        h.kind = 1;
+                        h.across = fabs(lateral - clawLat) / clawW;
+                        return true;
+                    }
+                }
+                if (barbelLen > 0 && ahead < barbelLen && fabs(lateral - (0.030f + ahead * 0.92f)) < 0.013f) { h.kind = 5; return true; }
+                return false;
+            }
+            if (barbelLen > 0 && ahead < barbelLen && fabs(lateral - (0.042f + ahead * 0.75f)) < 0.015f) { h.kind = 5; return true; }
             return false;
         }
-        if (s <= 0.76 && a <= 0.1381) {
-            float w = halfW(s);
-            if (a <= w) {
+        float bodyEnd = F[154], widthScale = F[157], fatness = F[158];
+        float maxW = max(0.03f, max(F[152], F[153])) * widthScale * (1.0f + fatness * 0.55f) + 0.001f;
+        if (s <= bodyEnd && a <= maxW) {
+            float w = halfW(s, F);
+            if (w > 0.0f && a <= w) {
                 h.across = a / w;
-                h.kind = s > 0.056 && s < 0.084 && h.across > 0.5 && h.across < 0.78 ? 3 : s > 0.3 && s < 0.6 && h.across < 0.13 ? 4 : 1;
+                float eyeScale = F[163];
+                bool isEye = false;
+                if (eyeScale > 0.0f) {
+                    if (shapeMode == 1) isEye = (s > 0.04f && s < 0.085f && h.across > 0.50f && h.across < 0.88f);
+                    else if (shapeMode == 2) isEye = (s > 0.075f && s < 0.145f && h.across > 0.56f && h.across < 0.92f);
+                    else if (eyeScale == 1.0f) isEye = (s > 0.056f && s < 0.084f && h.across > 0.5f && h.across < 0.78f);
+                    else isEye = (fabs(s - 0.07f) < 0.014f * eyeScale && fabs(h.across - 0.64f) < 0.14f * eyeScale);
+                }
+                bool isRidge = F[161] > 0.5f && s > 0.3f && s < 0.6f && h.across < 0.13f;
+                h.kind = isEye ? 3 : isRidge ? 4 : 1;
                 return true;
             }
         }
-        if (s > 0.7 && past <= 0) {
-            float tw = tailW(s) * flare;
-            if (a <= tw && s <= 0.88 + 0.12 * (a / tw)) { h.kind = 2; h.rs = 1; h.ra = (a / tw) * 0.8; return true; }
+        if (shapeMode == 2) {
+            if (s > 0.54f && s <= 0.96f && past <= 0.0f) {
+                float u = (s - 0.54f) / 0.42f;
+                float legA = (0.052f + u * 0.135f) * F[159] * (0.9f + 0.12f * flare);
+                float legW = (s > 0.78f ? 0.044f : 0.028f) * widthScale;
+                if (fabs(a - legA) <= legW) {
+                    h.kind = s > 0.78f ? 2 : 1;
+                    h.across = fabs(a - legA) / legW;
+                    h.rs = 1; h.ra = u * 0.6f;
+                    return true;
+                }
+            }
+            return finT(s, a, F[164], fins, h);
         }
-        return finT(s, a, 0.2, fins, h) || finT(s, a, 0.47, fins + 5, h);
+        float tailStart = F[170], tailFork = F[156];
+        if (s > tailStart - 0.02f && past <= 0 && (F[171] > 0.0f || F[155] > 0.0f)) {
+            float tw = tailW(s, F) * flare;
+            if (a <= tw && s <= (1.0f - tailFork) + tailFork * (a / tw)) { h.kind = 2; h.rs = 1; h.ra = (a / tw) * 0.8f; return true; }
+        }
+        if (finT(s, a, F[164], fins, h)) return true;
+        if (F[162] > 0.5f && fins[8] > 0.0f && fins[9] > 0.0f) {
+            return finT(s, a, F[165], fins + 5, h);
+        }
+        return false;
     }
     inline bool sample(device const float* F, float px, float py, float L, int from, int to, thread Samp& m) {
         device const float* seg = F + 48;
@@ -244,18 +325,34 @@ public final class GPUPond {
             }
         }
         m.D = sqrt(best); m.S = bs; m.V = m.D * sgn;
-        return classify(bs, m.D / L, past / L, sgn > 0 ? F[2] : F[3], sgn > 0 ? F + 28 : F + 38, ahead / L, lateral / L, m.hit);
+        return classify(bs, m.D / L, past / L, sgn > 0 ? F[2] : F[3], sgn > 0 ? F + 28 : F + 38, ahead / L, lateral / L, F, m.hit);
     }
     inline bool inPatch(device const float* m, float s, float vn, float wob) {
         float a = (s - m[0]) / m[2], b = (vn - m[1]) / m[3];
         return a * a + b * b < 1 + wob;
     }
     inline int skin(device const float* F, float s, float vn, float across) {
-        if (across > 0.9 || s > 0.74) return 0;
+        float bodyEnd = F[154];
+        if (across > 0.9f || s > bodyEnd - 0.02f) return 0;
+        int pat = int(F[166]);
+        if (pat == 1) return 1;
         int seed = int(F[11]);
-        float wob = (noiseO(s * 13, seed, vn * 28, 0, seed) - 0.5) * 0.65;
+        float wob = (noiseO(s * 13, seed, vn * 28, 0, seed) - 0.5f) * 0.65f;
+        if (pat == 2) {
+            if (s < 0.11f) return 0;
+            float band = sin((s + wob * 0.03f) * 44.0f + float(seed) * 0.7f);
+            return band > 0.35f ? 2 : (band > 0.05f ? 1 : 0);
+        }
         for (int j = 0; j < int(F[15]); j++) if (inPatch(F + 127 + j * 4, s, vn, wob)) return 2;
+        if (pat == 3) {
+            float mottle = noiseO(s * 24, seed, vn * 38, 0, seed + 3);
+            if (mottle > 0.78f) return 2;
+        }
         for (int j = 0; j < int(F[14]); j++) if (inPatch(F + 111 + j * 4, s, vn, wob)) return 1;
+        if (pat == 3) {
+            float mottle = noiseO(s * 24, seed, vn * 38, 0, seed + 3);
+            if (mottle < 0.24f) return 1;
+        }
         return 0;
     }
     inline int lineGlyph(float dx, float dy) {
@@ -280,19 +377,19 @@ public final class GPUPond {
         float cw = G[0], ch = G[1], diag = G[13], x = c * cw, y = r * ch;
         bool dark = G[4] > 0;
         CellOut o; o.tile = 0; o.glyph = 0; o.shade = 0; o.wA = 0; o.g = 0; o.w = 0;
-        uint mk = 0; uint tRGB = 0; float tA2 = 0;
+        uint mk0 = 0, mk1 = 0; uint tRGB = 0; float tA2 = 0;
         int nf = int(G[5]);
         for (int fi = 0; fi < nf; fi++) {
-            device const float* F = fish + fi * 152;
+            device const float* F = fish + fi * 176;
             if (c < int(F[4]) || c > int(F[5]) || r < int(F[6]) || r > int(F[7])) continue;
             float L = F[0];
             Samp m;
             bool got = sample(F, x + cw / 2, y + ch / 2, L, 0, N - 2, m);
-            if (!got && m.D > L * (m.S > 0.4 && m.S < 0.62 ? 0.15 : 0.26) + diag) continue;
+            if (!got && m.D > L * (m.S > 0.4f && m.S < 0.62f ? F[172] : F[173]) + diag) continue;
             int kind = m.hit.kind; float across = m.hit.across, rs = m.hit.rs, ra = m.hit.ra, s = m.S, v = m.V, tx = m.TX, ty = m.TY;
             int from = max(0, m.SEG - 2), to = min(N - 2, m.SEG + 2);
             int hits = got ? 1 : 0;
-            bool deep = got && kind == 1 && s > 0.05 && s < 0.7 && halfW(s) * L - m.D > diag * 0.4;
+            bool deep = got && kind == 1 && s > 0.05f && s < (F[154] - 0.06f) && halfW(s, F) * L - m.D > diag * 0.4f;
             if (deep) hits = 5;
             for (int q = 0; !deep && q < 8; q += 2) {
                 Samp m2;
@@ -302,6 +399,8 @@ public final class GPUPond {
             }
             if (hits == 0) continue;
             float cover = hits / 5.0, dim = dimAt(x + cw / 2, y + ch / 2, G), side = v >= 0 ? 1 : -1, alphaBase = F[8];
+            bool isTranslucent = F[167] > 0.5f;
+            bool hasShimmer = F[168] > 0.5f;
             bool hasTile = false; float3 tile = 0; float tA = 0; int g = 0; float3 gC = 0; float gA = 0;
             float3 fin = rgbAt(F, 3);
             if (kind == 5) {
@@ -309,7 +408,7 @@ public final class GPUPond {
             } else if (kind == 2) {
                 float nx = -ty * side, ny = tx * side;
                 g = lineGlyph(rs * tx + ra * nx, rs * ty + ra * ny);
-                hasTile = true; tile = fin; tA = (dark ? 0.26 : 0.42) * cover * alphaBase;
+                hasTile = true; tile = fin; tA = (dark ? 0.26f : 0.42f) * cover * alphaBase * (isTranslucent ? 0.45f : 1.0f);
                 gC = fin * (dark ? 1.1 : 0.8); gA = (dark ? 0.55 : 0.6) * alphaBase;
             } else {
                 float nz = sqrt(max(0.0f, 1 - across * across));
@@ -319,7 +418,7 @@ public final class GPUPond {
                 int sk = kind == 3 ? -1 : skin(F, s, v / L, across);
                 float3 base = kind == 3 ? float3(G[24], G[25], G[26]) : sk == 1 ? rgbAt(F, 1) : sk == 2 ? rgbAt(F, 2) : rgbAt(F, 0);
                 float3 tl = base * lit;
-                hasTile = true; tile = tl; tA = (cover >= 0.6 ? 1 : cover * 1.4) * alphaBase;
+                hasTile = true; tile = tl; tA = (cover >= 0.6f ? 1.0f : cover * 1.4f) * alphaBase * (isTranslucent && kind != 3 ? 0.34f : 1.0f);
                 if (kind != 3) {
                     float3 p = packC(tl);
                     tRGB = (uint(p.x) << 16) | (uint(p.y) << 8) | uint(p.z);
@@ -329,14 +428,22 @@ public final class GPUPond {
                 else {
                     int idx = int(clamp(1 + floor((1.08 - lit) / 0.46 * 6 + 0.5) + (kind == 4 ? 2 : 0), 1.0f, 9.0f));
                     g = idx; gC = base * (dark ? (sk == 0 ? 0.55 : 1.35) : 0.5); gA = 0.62 * alphaBase;
+                    if (isTranslucent && across > 0.72f) { gA = 0.82f * alphaBase; }
                     if (gl > 0.5 && kind != 4) { g = 6; gC = mix(base, float3(255), 0.75); gA = (0.45 + 0.4 * gl) * alphaBase; }
+                    if (hasShimmer && kind == 1) {
+                        float sh = h2i(c + int(F[11]), r);
+                        float wave = 0.5f + 0.5f * sin(G[14] * 2.0f + sh * 900.0f);
+                        if (sh < 0.08f && wave > 0.72f) { g = 6; gC = mix(base, float3(255), 0.85f); gA = (0.65f + 0.3f * wave) * alphaBase; }
+                    }
                 }
-                if (cover >= 0.6) mk |= 1u << uint(fi);
+                if (cover >= 0.6) {
+                    if (fi < 32) mk0 |= (1u << uint(fi)); else mk1 |= (1u << uint(fi - 32));
+                }
             }
             if (hasTile) { o.tile = float4(packC(tile), tA * dim); }
             o.g = g; o.glyph = float4(packC(gC), gA * dim);
         }
-        cells[i] = o; mask[i] = mk; tintRGB[i] = tRGB; tintA[i] = tA2;
+        cells[i] = o; mask[i * 2] = mk0; mask[i * 2 + 1] = mk1; tintRGB[i] = tRGB; tintA[i] = tA2;
     }
 
     kernel void waterCells(constant float* G [[buffer(0)]], device const float* fish [[buffer(1)]], device CellOut* cells [[buffer(2)]],
@@ -350,12 +457,15 @@ public final class GPUPond {
         // the shadow this cell gets from a koi cell (sdc, sdr) up and left of it
         float sh = 0;
         for (int fi = 0; fi < int(G[5]); fi++) {
-            device const float* F = fish + fi * 152;
+            device const float* F = fish + fi * 176;
             int sc = c - int(F[12]), sr = r - int(F[13]);
             if (sc < 0 || sr < 0) continue;
-            if ((mask[sr * cols + sc] & (1u << uint(fi))) == 0) continue;
+            uint mword = fi < 32 ? mask[(sr * cols + sc) * 2] : mask[(sr * cols + sc) * 2 + 1];
+            uint mbit = fi < 32 ? (1u << uint(fi)) : (1u << uint(fi - 32));
+            if ((mword & mbit) == 0) continue;
             float d = dimAt(sc * cw + cw / 2, sr * ch + ch / 2, G);
-            sh = max(sh, (dark ? 0.55 : 0.22) * (0.5 + 0.5 * F[9]) * d * F[10]);
+            float shadowMult = F[167] > 0.5f ? 0.35f : 1.0f;
+            sh = max(sh, (dark ? 0.55f : 0.22f) * (0.5f + 0.5f * F[9]) * d * F[10] * shadowMult);
         }
         o.shade = sh;
         o.w = 0; o.wA = 0;

@@ -26,20 +26,47 @@ public final class Pellet {
 struct Ring { var x, y, born, k: Double; var small: Bool; var tiny: Bool }
 struct Bubble { var x, y, born: Double }
 
+public struct FishSnapshot: Equatable, Sendable {
+    public let id: UUID
+    public let name: String?
+    public let headX: Double
+    public let headY: Double
+    public let centerX: Double
+    public let centerY: Double
+    public let isRareVisitor: Bool
+    public let rareId: String?
+    public let hunger: Double
+    public let fatness: Double
+    public let species: Species
+}
+
 public final class Fish {
-    let variety: String, colour: String
+    public let id: UUID
+    public var spec: FishSpec
+    public var care: FishCareState?
+    public var isRareVisitor: Bool
+    var isCustom = false
+    var visitorDir = 1.0
+    var lastSparkle = -1.0
+    var nextHop = 0.0
+    var fatness: Double { care?.fatness ?? 0.0 }
+
+    var variety: String, colour: String
     var seen = 1.0
-    let seed: Double
-    let marks: Marks
+    var seed: Double
+    var marks: Marks
     var a: Double
     var nodes: [Float]
-    let seg: Double, L0: Double
+    var seg: Double, L0: Double
     var cruise: Double, nx: Double, ny: Double, depth: Double, phase: Double
     var beat = 0.5, turn = 0.0, flee = 0.0, fleeA = 0.0, seekX = 0.0, seekY = 0.0, seekFrom = 0.0, seekUntil = 0.0
     var appetite: Double, fullUntil = 0.0, rise = 0.0, kick = 0.0
     var meal: Pellet?
     // pond.js:182-197 makeFish, one koi
     init(_ i: Int) {
+        id = UUID()
+        care = nil
+        isRareVisitor = false
         variety = varietyOf(i)
         let r = seeded("koi\(i)")
         let right = i % 2 == 0
@@ -54,8 +81,49 @@ public final class Fish {
         seed = Double(i * 97 + 13)
         colour = COLOURS[i % 4]
         marks = markings(variety, seed)
+        spec = FishSpec(
+            id: id,
+            name: nil,
+            species: .koi,
+            pattern: PatternStyle(rawValue: variety) ?? .kohaku,
+            finStyle: .standard,
+            length: L0,
+            widthScale: 1.0,
+            tailFlare: 1.0,
+            hasBarbels: true,
+            swimSpeed: 1.0,
+            palettePreset: colour,
+            seed: seed
+        )
         cruise = 24 + r() * 12
         nx = (Double(i) * 0.38 + 0.15).truncatingRemainder(dividingBy: 1)
+        ny = 0.22 + r() * 0.56
+        depth = 0.35 + r() * 0.65
+        phase = r() * 6.28
+        appetite = h2(seed, 5)
+    }
+
+    init(spec: FishSpec, index: Int, care: FishCareState?, isRareVisitor: Bool = false) {
+        self.id = spec.id
+        self.spec = spec
+        self.care = care
+        self.isRareVisitor = isRareVisitor
+        self.variety = spec.pattern.rawValue
+        self.colour = spec.palettePreset ?? "course"
+        self.seed = spec.seed
+        self.marks = markings(spec.pattern, seed)
+        let r = seeded("spec-\(spec.id.uuidString)-\(index)")
+        let right = index % 2 == 0
+        a = right ? (r() - 0.5) * 0.3 : Double.pi + (r() - 0.5) * 0.3
+        L0 = spec.length
+        seg = L0 / Double(N - 1)
+        nodes = [Float](repeating: 0, count: N * 2)
+        for j in 0..<N {
+            nodes[j * 2] = Float(-jcos(a) * seg * Double(j))
+            nodes[j * 2 + 1] = Float(-jsin(a) * seg * Double(j))
+        }
+        cruise = (24 + r() * 12) * spec.swimSpeed
+        nx = (Double(index) * 0.38 + 0.15).truncatingRemainder(dividingBy: 1)
         ny = 0.22 + r() * 0.56
         depth = 0.35 + r() * 0.65
         phase = r() * 6.28
@@ -109,6 +177,10 @@ public final class Pond {
     var rings: [Ring] = [], food: [Pellet] = [], bubbles: [Bubble] = []
     var plan: [(at: Double, fn: () -> Void)] = []
     var planAt = 0
+    var rosterLoaded = false
+    public var previewCentered = false
+    var lastClockByFish: [UUID: TimeInterval] = [:]
+    var currentWallNow: TimeInterval?
 
     public init(width: Double, height: Double, dpr: Double, water: Water, most: Int = 14) {
         MOST = max(3, Int(jsRound(Double(most))))
@@ -163,8 +235,9 @@ public final class Pond {
 
     // pond.js:225-234
     func mealFor(_ f: Fish, _ list: [Pellet], _ hx: Double, _ hy: Double) -> Pellet? {
-        if f.appetite < 0.18 || t < f.fullUntil { return nil }
-        var best: Pellet? = nil, bd = (240 + 320 * f.appetite) * K
+        let effAppetite = f.spec.name != nil ? max(f.appetite, 0.4 + 0.6 * (f.care?.hunger ?? 0)) : f.appetite
+        if effAppetite < 0.18 || t < f.fullUntil { return nil }
+        var best: Pellet? = nil, bd = (240 + 320 * effAppetite) * K
         for p in list {
             let d = hypot(p.x - hx, p.y - hy) + p.claim * 60 * K
             if d < bd { bd = d; best = p }
@@ -176,7 +249,14 @@ public final class Pond {
     // pond.js:236-243
     func eat(_ p: Pellet, _ f: Fish) {
         p.eaten = t
-        f.fullUntil = t + 0.3 + 0.5 * h2(f.seed, jsRound(t * 10))
+        var cooldown = 0.3 + 0.5 * h2(f.seed, jsRound(t * 10))
+        if f.spec.name != nil {
+            let hunger = f.care?.hunger ?? 0
+            let fat = f.fatness
+            cooldown *= clamp(1.0 - 0.35 * hunger + 0.6 * fat, 0.35, 2.0)
+            recordNamedMeal(id: f.id, now: currentWallNow ?? Date().timeIntervalSince1970)
+        }
+        f.fullUntil = t + cooldown
         f.kick = 1
         rings.append(Ring(x: p.x, y: p.y, born: t, k: K * 0.7, small: true, tiny: false))
         stamp(p.x, p.y, 1, 0.6)
@@ -195,16 +275,42 @@ public final class Pond {
         let menu = food.filter { $0.eaten < 0 && t > $0.land - 0.25 && t - $0.land < FLOAT }
         for p in menu { p.claim = 0 }
         let n = count()
-        for (i, f) in fish.enumerated() {
-            let want: Double = i < n ? 1 : 0
+        var bgIdx = 0
+        var expiredVisitors: [UUID] = []
+        for f in fish {
+            let want: Double
+            if f.isRareVisitor || f.isCustom {
+                want = 1
+            } else {
+                want = rosterLoaded ? 1 : (bgIdx < n ? 1 : 0)
+                bgIdx += 1
+            }
             f.seen = clamp(f.seen + sign(want - f.seen) * dt * 2, min(f.seen, want), max(f.seen, want))
-            let right = jcos(f.a) > 0, base = right ? 0 : Double.pi
-            f.beat = 0.5 + 0.5 * jsin(t * 0.45 + f.seed)
+            let right = f.isRareVisitor ? (f.visitorDir > 0) : (jcos(f.a) > 0)
+            let base = right ? 0 : Double.pi
+            let rawBeat = 0.5 + 0.5 * jsin(t * 0.45 + f.seed)
+            f.beat = rawBeat
+            if f.spec.species == .frog {
+                if f.nextHop == 0 {
+                    f.nextHop = t + 1.2 + 1.8 * h2(f.seed, 91)
+                }
+                if t >= f.nextHop {
+                    f.kick = max(f.kick, 1.65)
+                    f.rise = min(1.0, f.rise + 0.55)
+                    f.nextHop = t + 2.0 + 1.8 * h2(f.seed, jsRound(t * 10))
+                    if f.seen > 0.1 {
+                        let hx = headX(f), hy = headY(f)
+                        rings.append(Ring(x: hx, y: hy, born: t, k: k * 0.65, small: true, tiny: false))
+                        stamp(hx, hy, 2, 0.5)
+                    }
+                }
+            }
             var turn = jsin(t * 0.29 + f.seed) * 0.32 + jsin(t * 0.11 + f.seed * 1.7) * 0.22
             if f.ny < yLo { turn += right ? 0.7 : -0.7 }
             if f.ny > yHi { turn += right ? -0.7 : 0.7 }
             let tilt = atan2(jsin(f.a - base), jcos(f.a - base))
-            if abs(tilt) > maxTilt { turn -= sign(tilt) * 1.4 }
+            let tiltCap = f.isRareVisitor ? 0.42 : maxTilt
+            if abs(tilt) > tiltCap { turn -= sign(tilt) * 1.4 }
             f.turn = lerp(f.turn, turn, min(1, dt * 2))
             let hx = headX(f), hy = headY(f)
             var hurry = 1.0
@@ -214,7 +320,7 @@ public final class Pond {
                 f.turn = lerp(f.turn, clamp(d * 5, -4, 4), min(1, dt * 8 * f.flee))
                 hurry = 1 + 2.6 * f.flee
                 f.flee *= exp(-1.3 * dt)
-            } else if !menu.isEmpty, let p = { f.meal = mealFor(f, menu, hx, hy); return f.meal }() {
+            } else if !f.isRareVisitor, !menu.isEmpty, let p = { f.meal = mealFor(f, menu, hx, hy); return f.meal }() {
                 let dist = hypot(p.x - hx, p.y - hy)
                 let d = atan2(jsin(atan2(p.y - hy, p.x - hx) - f.a), jcos(atan2(p.y - hy, p.x - hx) - f.a))
                 f.turn = lerp(f.turn, clamp(d * 3.6, -3.4, 3.4), min(1, dt * 7))
@@ -232,10 +338,31 @@ public final class Pond {
             hurry *= 1 + 0.9 * f.kick
             f.kick *= exp(-3.5 * dt)
             f.a += f.turn * dt
-            let speed = f.cruise * (0.65 + 0.7 * f.beat) * hurry
+            let baseSpeed: Double
+            if f.spec.species == .frog {
+                let hopMove = 0.12 + 2.15 * f.kick
+                baseSpeed = f.cruise * hopMove * (f.meal != nil ? 1.35 : 1.0)
+            } else {
+                baseSpeed = f.cruise * (0.65 + 0.7 * f.beat) * hurry
+            }
+            let speed: Double
+            if f.spec.name != nil || f.fatness > 0 {
+                let hunger = f.care?.hunger ?? 0
+                let hungerMod = f.meal == nil ? (1.0 - 0.18 * hunger) : (1.0 + 0.18 * hunger)
+                let fatMod = 1.0 - 0.28 * f.fatness
+                speed = baseSpeed * hungerMod * fatMod
+            } else {
+                speed = baseSpeed
+            }
             let dx = jcos(f.a) * speed * dt, dy = jsin(f.a) * speed * dt
-            f.nx += dx * k / zw
-            f.ny += dy * k / zh
+            if previewCentered {
+                f.a = jsin(t * 0.65) * 0.14
+                f.nx = clamp(0.5 + (f.L0 * k * 0.42) / zw, 0.25, 0.85)
+                f.ny = 0.50
+            } else {
+                f.nx += dx * k / zw
+                f.ny += dy * k / zh
+            }
             for j in 1..<N {
                 f.nodes[j * 2] = Float(Double(f.nodes[j * 2]) - dx)
                 f.nodes[j * 2 + 1] = Float(Double(f.nodes[j * 2 + 1]) - dy)
@@ -254,10 +381,20 @@ public final class Pond {
                 f.nodes[j * 2] = Float(px + vx * f.seg); f.nodes[j * 2 + 1] = Float(py + vy * f.seg)
                 bx = vx; by = vy
             }
-            f.phase += dt * (2.6 + 5 * f.beat) * (1 + 0.6 * f.kick)
+            f.phase += dt * (2.6 + 5 * f.beat) * (1 + 0.6 * f.kick) * f.spec.species.profile.waveFreq
             let m = (f.L0 * k * 1.45) / zw
-            if f.nx > 1 + m { f.nx = -m }
-            if f.nx < -m { f.nx = 1 + m }
+            if f.isRareVisitor {
+                if (f.visitorDir > 0 && f.nx > 1 + m + 0.05) || (f.visitorDir < 0 && f.nx < -m - 0.05) {
+                    expiredVisitors.append(f.id)
+                }
+                if f.seen > 0 && t - f.lastSparkle > 0.35 && h2(f.seed, jsRound(t * 10)) < 0.35 {
+                    f.lastSparkle = t
+                    bubbles.append(Bubble(x: headX(f) + Double(f.nodes[6]) * k, y: headY(f) + Double(f.nodes[7]) * k, born: t))
+                }
+            } else {
+                if f.nx > 1 + m { f.nx = -m }
+                if f.nx < -m { f.nx = 1 + m }
+            }
             if let meal = f.meal, hypot(meal.x - headX(f), meal.y - headY(f)) < 14 * k { eat(meal, f) }
             if f.seen > 0 {
                 let tc = Int(((headX(f) + Double(f.nodes[(N - 1) * 2]) * k) / cw).rounded(.down))
@@ -267,6 +404,9 @@ public final class Pond {
                     wake[i] = Float(min(1, Double(wake[i]) + 0.18 * f.beat * dt * 30))
                 }
             }
+        }
+        if !expiredVisitors.isEmpty {
+            fish.removeAll { expiredVisitors.contains($0.id) }
         }
         let fade = exp(-dt * 1.4)
         do { let W = wake, T = wakeTmp
@@ -315,7 +455,50 @@ public final class Pond {
             food.append(Pellet(x0: x, y0: y, x: tx, y: ty, born: born, land: born + dur, seed: seed + jd * 131))
         }
         while food.count > 90 { food.removeFirst() }
+        if rosterLoaded {
+            reactCreatures(at: x, y)
+        }
         return true
+    }
+
+    private func reactCreatures(at x: Double, _ y: Double) {
+        let k = K
+        for f in fish where f.seen > 0.1 {
+            let hx = headX(f), hy = headY(f)
+            let d = hypot(x - hx, y - hy)
+            switch f.spec.species {
+            case .crayfish where d < 230 * k:
+                // Classic crayfish backward tail-flip dart + bubble burst
+                f.kick = max(f.kick, 1.45)
+                f.flee = max(f.flee, 0.75)
+                f.fleeA = atan2(hy - y, hx - x)
+                rings.append(Ring(x: hx, y: hy, born: t, k: k * 0.75, small: true, tiny: false))
+                bubbles.append(Bubble(x: hx + 5 * k, y: hy, born: t + 0.02))
+                bubbles.append(Bubble(x: hx - 4 * k, y: hy + 4 * k, born: t + 0.08))
+                stamp(hx, hy, 2, 0.65)
+            case .frog where d < 260 * k:
+                f.kick = max(f.kick, 1.4)
+                f.seekX = x; f.seekY = y; f.seekFrom = t + 0.06; f.seekUntil = t + 2.4
+                rings.append(Ring(x: hx, y: hy, born: t, k: k * 0.85, small: true, tiny: false))
+                stamp(hx, hy, 2, 0.6)
+            case .turtle where d < 200 * k:
+                f.kick = max(f.kick, 0.55)
+                f.rise = min(1, f.rise + 0.45)
+                rings.append(Ring(x: hx, y: hy, born: t, k: k * 0.75, small: true, tiny: false))
+                stamp(hx, hy, 2, 0.55)
+            case .axolotl where d < 260 * k:
+                f.kick = max(f.kick, 0.9)
+                f.seekX = x; f.seekY = y; f.seekFrom = t + 0.04; f.seekUntil = t + 3.0
+                bubbles.append(Bubble(x: hx + 4 * k, y: hy - 3 * k, born: t + 0.03))
+                bubbles.append(Bubble(x: hx - 5 * k, y: hy + 4 * k, born: t + 0.11))
+            case .ray where d < 280 * k:
+                f.rise = min(1, f.rise + 0.65)
+                f.seekX = x; f.seekY = y; f.seekFrom = t + 0.08; f.seekUntil = t + 3.2
+                stamp(hx, hy, 2, 0.45)
+            default:
+                break
+            }
+        }
     }
 
     // pond.js:655-666
@@ -356,6 +539,9 @@ public final class Pond {
 
     // pond.js:828-837 From scratch: the shoal, then a few seconds of swimming.
     public func reset() {
+        rosterLoaded = false
+        lastClockByFish.removeAll()
+        currentWallNow = nil
         fish = (0..<MOST).map { Fish($0) }
         rings.removeAll(); food.removeAll(); bubbles.removeAll()
         for i in 0..<nCells { wake[i] = 0; wakeTmp[i] = 0 }
@@ -364,6 +550,349 @@ public final class Pond {
         for (i, f) in fish.enumerated() { f.seen = i < n ? 1 : 0 }
         for _ in 0..<90 { t += 1.0 / 30; step(1.0 / 30) }
         simT = 0; planAt = 0
+    }
+
+    // MARK: - Studio, Naming, Care & Rare Visitors
+
+    /// Maps background pond slots to a cohesive natural mix of koi, small fish, and reactive pond creatures.
+    private static func backgroundCreatureSpec(for index: Int) -> FishSpec? {
+        let seed = Double(index * 97 + 13)
+        switch index {
+        case 3:
+            return FishSpec(
+                species: .minnow, pattern: .solid, finStyle: .short,
+                length: 66, widthScale: 1.0, tailFlare: 1.0, hasBarbels: false, swimSpeed: 1.38,
+                palettePreset: nil, baseColor: FishRGB(220, 226, 230), accentColor: FishRGB(198, 210, 216), spotColor: FishRGB(70, 76, 82),
+                seed: seed
+            )
+        case 5:
+            return FishSpec(
+                species: .turtle, pattern: .striped, finStyle: .standard,
+                length: 136, widthScale: 1.0, tailFlare: 1.0, hasBarbels: false, swimSpeed: 0.62,
+                palettePreset: nil, baseColor: FishRGB(118, 134, 96), accentColor: FishRGB(74, 92, 62), spotColor: FishRGB(36, 44, 30),
+                seed: seed
+            )
+        case 7:
+            return FishSpec(
+                species: .fantail, pattern: .kohaku, finStyle: .flowing,
+                length: 102, widthScale: 1.0, tailFlare: 1.15, hasBarbels: false, swimSpeed: 0.84,
+                palettePreset: "vermilion", seed: seed
+            )
+        case 8:
+            return FishSpec(
+                species: .axolotl, pattern: .tancho, finStyle: .standard,
+                length: 148, widthScale: 1.0, tailFlare: 1.0, hasBarbels: true, swimSpeed: 1.04,
+                palettePreset: nil, baseColor: FishRGB(246, 224, 224), accentColor: FishRGB(232, 126, 136), spotColor: FishRGB(92, 54, 64),
+                seed: seed
+            )
+        case 9:
+            return FishSpec(
+                species: .crayfish, pattern: .striped, finStyle: .standard,
+                length: 136, widthScale: 1.0, tailFlare: 1.08, hasBarbels: true, swimSpeed: 0.78,
+                palettePreset: nil, baseColor: FishRGB(186, 86, 56), accentColor: FishRGB(132, 48, 32), spotColor: FishRGB(48, 22, 18),
+                seed: seed
+            )
+        case 11:
+            return FishSpec(
+                species: .frog, pattern: .calico, finStyle: .standard,
+                length: 108, widthScale: 1.0, tailFlare: 1.0, hasBarbels: false, swimSpeed: 1.18,
+                palettePreset: nil, baseColor: FishRGB(122, 156, 98), accentColor: FishRGB(82, 114, 68), spotColor: FishRGB(38, 52, 32),
+                seed: seed
+            )
+        case 12:
+            return FishSpec(
+                species: .ray, pattern: .sanke, finStyle: .flowing,
+                length: 178, widthScale: 1.0, tailFlare: 1.0, hasBarbels: false, swimSpeed: 0.86,
+                palettePreset: nil, baseColor: FishRGB(116, 136, 152), accentColor: FishRGB(78, 98, 118), spotColor: FishRGB(32, 42, 54),
+                seed: seed
+            )
+        case 13:
+            return FishSpec(
+                species: .loach, pattern: .striped, finStyle: .short,
+                length: 204, widthScale: 1.0, tailFlare: 1.0, hasBarbels: true, swimSpeed: 1.12,
+                palettePreset: nil, baseColor: FishRGB(204, 194, 168), accentColor: FishRGB(116, 96, 68), spotColor: FishRGB(46, 38, 28),
+                seed: seed
+            )
+        default:
+            return nil
+        }
+    }
+
+    public func loadRoster(custom: [FishSpec], backgroundCount: Int, care: [UUID: FishCareState]) {
+        rosterLoaded = true
+        lastClockByFish.removeAll()
+        let activeVisitors = fish.filter(\.isRareVisitor)
+        var next: [Fish] = []
+        var idx = 0
+        for spec in custom where spec.inPond {
+            let c = care[spec.id] ?? (spec.name != nil ? FishCareState(lastFedAt: currentWallNow ?? Date().timeIntervalSince1970) : nil)
+            let f = Fish(spec: spec, index: idx, care: c, isRareVisitor: false)
+            f.isCustom = true
+            f.seen = 1
+            if let c { lastClockByFish[f.id] = c.lastFedAt }
+            next.append(f)
+            idx += 1
+        }
+        for i in 0..<max(0, backgroundCount) {
+            let f: Fish
+            if let bgSpec = Pond.backgroundCreatureSpec(for: i) {
+                f = Fish(spec: bgSpec, index: i, care: nil, isRareVisitor: false)
+            } else {
+                f = Fish(i)
+            }
+            f.seen = 1
+            next.append(f)
+        }
+        for v in activeVisitors {
+            next.append(v)
+        }
+        fish = next
+    }
+
+    public func setPreviewFish(_ spec: FishSpec) {
+        previewCentered = true
+        rosterLoaded = true
+        if fish.count == 1 && fish[0].isCustom && fish[0].id == spec.id {
+            let f = fish[0]
+            f.spec = spec
+            f.variety = spec.pattern.rawValue
+            f.colour = spec.palettePreset ?? "course"
+            f.seed = spec.seed
+            f.marks = markings(spec.pattern, spec.seed)
+            f.L0 = spec.length
+            f.seg = f.L0 / Double(N - 1)
+            f.cruise = 28 * spec.swimSpeed
+            f.depth = 0.88
+            f.seen = 1
+            return
+        }
+        loadRoster(custom: [spec], backgroundCount: 0, care: [:])
+        if let f = fish.first {
+            f.a = 0
+            f.depth = 0.88
+            f.cruise = 28 * spec.swimSpeed
+            f.nx = clamp(0.5 + (f.L0 * K * 0.42) / max(1, vw), 0.25, 0.85)
+            f.ny = 0.50
+            for j in 0..<N {
+                f.nodes[j * 2] = Float(-f.seg * Double(j))
+                f.nodes[j * 2 + 1] = 0
+            }
+        }
+    }
+
+    public func careByFishId() -> [UUID: FishCareState] {
+        var out: [UUID: FishCareState] = [:]
+        for f in fish where f.spec.name != nil {
+            if let c = f.care { out[f.id] = c }
+        }
+        return out
+    }
+
+    private func snapshot(for f: Fish) -> FishSnapshot {
+        let hx = headX(f), hy = headY(f)
+        let cx = hx + (Double(f.nodes[6]) + Double(f.nodes[8])) * 0.5 * K
+        let cy = hy + (Double(f.nodes[7]) + Double(f.nodes[9])) * 0.5 * K
+        return FishSnapshot(
+            id: f.id,
+            name: f.spec.name,
+            headX: hx,
+            headY: hy,
+            centerX: cx,
+            centerY: cy,
+            isRareVisitor: f.isRareVisitor,
+            rareId: f.spec.rareId,
+            hunger: f.care?.hunger ?? 0.0,
+            fatness: f.fatness,
+            species: f.spec.species
+        )
+    }
+
+    public func fishSnapshots() -> [FishSnapshot] {
+        fish.filter { $0.seen > 0.05 }.map { snapshot(for: $0) }
+    }
+
+    public func hitTest(x: Double, y: Double, radiusPad: Double = 18) -> FishSnapshot? {
+        let visible = fish.filter { $0.seen > 0.05 }
+        let ordered = visible.sorted { a, b in
+            if a.isRareVisitor != b.isRareVisitor { return a.isRareVisitor && !b.isRareVisitor }
+            return a.depth > b.depth
+        }
+        let k = K
+        for f in ordered {
+            let hx = headX(f), hy = headY(f), L = f.L0 * k
+            let profile = f.spec.species.profile
+            for n in 0..<(N - 1) {
+                let ax = hx + Double(f.nodes[n * 2]) * k
+                let ay = hy + Double(f.nodes[n * 2 + 1]) * k
+                let bx = hx + Double(f.nodes[(n + 1) * 2]) * k
+                let by = hy + Double(f.nodes[(n + 1) * 2 + 1]) * k
+                let sx = bx - ax, sy = by - ay
+                var len2 = sx * sx + sy * sy
+                if len2 == 0 { len2 = 1 }
+                let u = clamp(((x - ax) * sx + (y - ay) * sy) / len2, 0, 1)
+                let d = hypot(x - (ax + sx * u), y - (ay + sy * u))
+                let s = (Double(n) + u) / Double(N - 1)
+                let rBody = s <= profile.bodyEnd
+                    ? halfW(s, profile: profile, widthScale: f.spec.widthScale, fatness: f.fatness)
+                    : tailW(s, profile: profile, tailFlare: f.spec.tailFlare)
+                if d <= rBody * L + radiusPad {
+                    return snapshot(for: f)
+                }
+            }
+        }
+        return nil
+    }
+
+    private func hungerCurve(_ elapsed: TimeInterval) -> Double {
+        let h = max(0, elapsed) / 3600.0
+        if h <= 6 { return (h / 6.0) * 0.35 }
+        if h <= 12 { return 0.35 + ((h - 6.0) / 6.0) * 0.40 }
+        if h <= 24 { return 0.75 + ((h - 12.0) / 12.0) * 0.25 }
+        return 1.0
+    }
+
+    public func applyWallClock(now: TimeInterval) {
+        guard now.isFinite else { return }
+        currentWallNow = now
+        for f in fish where f.spec.name != nil {
+            var c = f.care ?? FishCareState(lastFedAt: now, hunger: 0.0, fatness: 0.0)
+            let prev = lastClockByFish[f.id] ?? c.lastFedAt
+            if now > prev {
+                let prevElapsed = max(0, prev - c.lastFedAt)
+                let nowElapsed = max(0, now - c.lastFedAt)
+                let dh = hungerCurve(nowElapsed) - hungerCurve(prevElapsed)
+                c.hunger = clamp(c.hunger + max(0, dh), 0, 1)
+
+                let decayStart = max(prev, c.lastFedAt + 1800.0)
+                if now > decayStart {
+                    let decayDt = now - decayStart
+                    c.fatness = clamp(c.fatness - decayDt / (18.0 * 3600.0), 0, 1)
+                }
+                lastClockByFish[f.id] = now
+            } else {
+                c.hunger = clamp(c.hunger, 0, 1)
+                c.fatness = clamp(c.fatness, 0, 1)
+            }
+            f.care = c
+        }
+    }
+
+    public func recordNamedMeal(id: UUID, now: TimeInterval) {
+        guard now.isFinite, let f = fish.first(where: { $0.id == id }), f.spec.name != nil else { return }
+        var c = f.care ?? FishCareState(lastFedAt: now, hunger: 0.0, fatness: 0.0)
+        if c.hunger < 0.15 {
+            c.fatness = clamp(c.fatness + 0.12, 0, 1)
+        }
+        c.hunger = clamp(c.hunger - 0.18, 0, 1)
+        c.lastFedAt = now
+        f.care = c
+        lastClockByFish[f.id] = now
+    }
+
+    @discardableResult
+    public func nameFish(id: UUID, name: String?) -> FishSpec? {
+        guard let f = fish.first(where: { $0.id == id }) else { return nil }
+        let trimmed = name?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let finalName = (trimmed?.isEmpty == true) ? nil : trimmed
+        f.spec.name = finalName
+        if let finalName, !finalName.isEmpty {
+            f.isCustom = true
+            if f.care == nil {
+                let now = currentWallNow ?? Date().timeIntervalSince1970
+                f.care = FishCareState(lastFedAt: now, hunger: 0.0, fatness: 0.0)
+                lastClockByFish[f.id] = now
+            }
+        } else {
+            f.care = nil
+            lastClockByFish[f.id] = nil
+        }
+        return f.spec
+    }
+
+    public func feedFishDirectly(id: UUID) {
+        guard !paused, vw > 0, vh > 0, let f = fish.first(where: { $0.id == id }) else { return }
+        let hx = clamp(headX(f), 8, max(8, vw - 8))
+        let hy = clamp(headY(f), 8, max(8, vh - 8))
+        f.fullUntil = min(f.fullUntil, t)
+        let k = K
+        let seed = Double(toInt32(jsRound(t * 1000) * 7919) ^ toInt32(jsRound(hx) * 31 + jsRound(hy) * 17))
+        for j in 0..<3 {
+            let jd = Double(j)
+            let ang = jd * (Double.pi * 2 / 3) + h2(seed, jd) * 0.6
+            let dist = (6 + 10 * h2(seed, jd + 5)) * k
+            let tx = clamp(hx + jcos(ang) * dist, 6, vw - 6)
+            let ty = clamp(hy + jsin(ang) * dist, 6, vh - 6)
+            let born = t + jd * 0.015
+            food.append(Pellet(x0: hx, y0: hy, x: tx, y: ty, born: born, land: born + 0.16, seed: seed + jd * 131))
+        }
+        while food.count > 90 { food.removeFirst() }
+    }
+
+    public func tickRareSchedule(activeDt: Double, state: inout SavedPondState) -> RareFishDef? {
+        if fish.contains(where: \.isRareVisitor) { return nil }
+        let uncaught = RareCatalog.all.filter { state.caughtRare[$0.id] == nil }
+        if uncaught.isEmpty { return nil }
+        let dt = max(0, activeDt)
+        let testMode = ProcessInfo.processInfo.environment["KOI_RARE_TEST"] == "1"
+        let target = testMode ? 5.0 : state.nextRareTargetSeconds
+        state.activeSecondsSinceRare += dt
+        guard state.activeSecondsSinceRare >= target else { return nil }
+        state.activeSecondsSinceRare = 0
+        state.nextRareTargetSeconds = testMode ? 5.0 : Double.random(in: 3600...10800)
+        // Weight by rarity tier (Tier 1 more frequent than Tier 3)
+        var pool: [RareFishDef] = []
+        for def in uncaught {
+            let w = def.rarityTier == 1 ? 4 : (def.rarityTier == 2 ? 2 : 1)
+            for _ in 0..<w { pool.append(def) }
+        }
+        return pool.randomElement()
+    }
+
+    public func spawnRareVisitor(_ def: RareFishDef) {
+        if fish.contains(where: { $0.isRareVisitor && $0.spec.rareId == def.id }) { return }
+        var spec = def.baseSpec
+        spec.shimmer = true
+        spec.inPond = true
+        let f = Fish(spec: spec, index: fish.count, care: nil, isRareVisitor: true)
+        f.seen = 1.0
+        let fromLeft = h2(spec.seed, jsRound(t * 10)) < 0.5
+        f.visitorDir = fromLeft ? 1.0 : -1.0
+        f.a = fromLeft ? 0.0 : Double.pi
+        let margin = (f.L0 * K * 0.9) / max(1, vw)
+        f.nx = fromLeft ? -margin : 1.0 + margin
+        f.ny = 0.24 + 0.52 * h2(spec.seed, 17)
+        f.depth = 0.88
+        for j in 0..<N {
+            f.nodes[j * 2] = Float(-jcos(f.a) * f.seg * Double(j))
+            f.nodes[j * 2 + 1] = Float(-jsin(f.a) * f.seg * Double(j))
+        }
+        fish.append(f)
+    }
+
+    @discardableResult
+    public func catchRareVisitor(id: UUID, state: inout SavedPondState) -> FishSpec? {
+        guard let f = fish.first(where: { $0.id == id && $0.isRareVisitor }) else { return nil }
+        guard f.spec.rareId != nil else { return nil }
+        var trophy = f.spec
+        trophy.inPond = true
+        let ok = state.recordCaughtRare(trophy, at: currentWallNow ?? Date().timeIntervalSince1970)
+        if !ok {
+            fish.removeAll { $0.id == id }
+            return nil
+        }
+        f.isRareVisitor = false
+        f.isCustom = true
+        f.spec = trophy
+        let hx = headX(f), hy = headY(f)
+        rings.append(Ring(x: hx, y: hy, born: t, k: K * 1.1, small: false, tiny: false))
+        stamp(hx, hy, 2, 0.85)
+        for j in 0..<8 {
+            let jd = Double(j)
+            let ang = jd * (Double.pi * 2 / 8)
+            let dist = (10 + 18 * h2(f.seed, jd)) * K
+            bubbles.append(Bubble(x: hx + jcos(ang) * dist, y: hy + jsin(ang) * dist, born: t + jd * 0.05))
+        }
+        return trophy
     }
 
     /// pond.js:898 film events: at simulation time `at`, run fn (kept in order, ties in insertion order)
