@@ -256,8 +256,18 @@ final class NameLabelCache {
             let entry = textureEntry(for: rawName, keyPrefix: keyPrefix, ink: ink, scale: scale, renderer: renderer)
             let maxX = max(6.0, Double(viewportSize.width) - entry.cssWidth - 6.0)
             let maxY = max(6.0, Double(viewportSize.height) - entry.cssHeight - 6.0)
-            let x = min(max(6.0, snap.centerX - entry.cssWidth * 0.5), maxX)
-            let y = min(max(6.0, snap.centerY + 22.0), maxY)
+            let gap = 12.0
+            let rightX = snap.sideMaxX + gap
+            let leftX = snap.sideMinX - gap - entry.cssWidth
+            let x: Double
+            if rightX <= maxX {
+                x = max(6.0, rightX)
+            } else if leftX >= 6.0 {
+                x = min(maxX, leftX)
+            } else {
+                x = min(max(6.0, rightX), maxX)
+            }
+            let y = min(max(6.0, snap.centerY - entry.cssHeight * 0.5), maxY)
 
             out.append(Renderer.Layer(
                 texture: entry.texture,

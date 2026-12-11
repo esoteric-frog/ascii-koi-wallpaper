@@ -287,4 +287,20 @@ func registerSpecAndStore() {
         }
         expect(maxStep > minStep * 4.0, "frog has clear hop burst vs float (min=\(minStep) max=\(maxStep))")
     }
+
+    check("name-tag-side-bounds-clear-body") {
+        let pond = Pond(width: 900, height: 600, dpr: 1, water: .pond, most: 4)
+        var koi = FishSpec.defaultKoi(name: "Kiku", seed: 101)
+        koi.finStyle = .flowing
+        pond.loadRoster(custom: [koi], backgroundCount: 0, care: [koi.id: FishCareState(lastFedAt: 0, hunger: 0, fatness: 0.7)])
+        for _ in 0..<24 {
+            pond.advance(0.15)
+            guard let snap = pond.fishSnapshots().first(where: { $0.id == koi.id }) else { continue }
+            expect(snap.sideMinX < snap.centerX && snap.sideMaxX > snap.centerX, "side bounds bracket centerX")
+            let rightTag = pond.hitTest(x: snap.sideMaxX + 12.0, y: snap.centerY, radiusPad: 0)
+            let leftTag = pond.hitTest(x: snap.sideMinX - 12.0, y: snap.centerY, radiusPad: 0)
+            expect(rightTag?.id != koi.id, "right side tag clears fish body")
+            expect(leftTag?.id != koi.id, "left side tag clears fish body")
+        }
+    }
 }

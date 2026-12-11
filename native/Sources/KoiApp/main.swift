@@ -14,6 +14,7 @@ final class App: NSObject, NSApplicationDelegate {
     let store = PondStore()
     var pondState = SavedPondState.empty()
     let studio = PondStudioController()
+    let menuBarPopover = MenuBarPopoverController()
 
     var windows: [(NSScreen, NSWindow, PondView)] = []
     var item: NSStatusItem!
@@ -39,8 +40,16 @@ final class App: NSObject, NSApplicationDelegate {
         // Mouse-only global monitor: needs no Accessibility permission.
         NSEvent.addGlobalMonitorForEvents(matching: .leftMouseDown) { [weak self] event in self?.click(event) }
         item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
-        item.button?.title = "🐟"
-        menu()
+        if let button = item.button {
+            button.image = KoiMenuBarIcon.makeImage()
+            button.imagePosition = .imageOnly
+            button.toolTip = "Koi Wallpaper"
+            button.target = self
+            button.action = #selector(statusItemClicked(_:))
+            button.sendAction(on: [.leftMouseUp, .rightMouseUp])
+        }
+        wireMenuBarPopover()
+        syncMenuBarState()
         // Like Plash: draw nothing while the screen is locked.
         let dnc = DistributedNotificationCenter.default()
         dnc.addObserver(forName: .init("com.apple.screenIsLocked"), object: nil, queue: .main) { [weak self] _ in self?.locked = true; self?.watch() }
@@ -115,43 +124,51 @@ final class App: NSObject, NSApplicationDelegate {
         prefs.set(left, forKey: "originalDesktop")
     }
 
-    func menu() {
-        let m = NSMenu()
-        func add(_ t: String, _ a: Selector, _ on: Bool? = nil, _ key: String = "") {
-            let i = m.addItem(withTitle: t, action: a, keyEquivalent: key)
-            i.target = self
-            if let on { i.state = on ? .on : .off }
+    private func wireMenuBarPopover() {
+        let s = menuBarPopover.state
+        s.onOpenStudio = { [weak self] in self?.openStudio() }
+        s.onSelectWater = { [weak self] w in self?.setWater(w) }
+        s.onToggleBrowsing = { [weak self] in self?.toggleBrowsing() }
+        s.onToggleStill = { [weak self] in self?.toggleStill() }
+        s.onSelectNameMode = { [weak self] mode in self?.setNameMode(mode) }
+        s.onSelectFps = { [weak self] f in self?.setFps(f) }
+        s.onSelectSwim = { [weak self] n in self?.setSwim(n) }
+        s.onToggleLogin = { [weak self] in self?.toggleLogin() }
+        s.onReload = { [weak self] in self?.build() }
+        s.onQuit = { NSApp.terminate(nil) }
+    }
+
+    func syncMenuBarState() {
+        let s = menuBarPopover.state
+        s.water = water
+        s.browsing = browsing
+        s.still = still
+        s.nameDisplayMode = nameDisplayMode
+        s.fps = fps
+        s.swim = swim
+        s.openAtLogin = SMAppService.mainApp.status == .enabled
+        s.namedFishCount = pondState.customFish.filter {
+            !($0.name?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+        }.count
+    }
+
+    @objc func statusItemClicked(_ sender: NSStatusBarButton) {
+        syncMenuBarState()
+        if NSApp.currentEvent?.type == .rightMouseUp {
+            menuBarPopover.close()
+            let m = NSMenu()
+            let studioItem = m.addItem(withTitle: "Pond Studio...", action: #selector(openStudio), keyEquivalent: ",")
+            studioItem.target = self
+            let reloadItem = m.addItem(withTitle: "Reload", action: #selector(build), keyEquivalent: "r")
+            reloadItem.target = self
+            m.addItem(.separator())
+            m.addItem(withTitle: "Quit", action: #selector(NSApp.terminate(_:)), keyEquivalent: "q")
+            item.menu = m
+            sender.performClick(nil)
+            item.menu = nil
+            return
         }
-        add("Pond Studio...", #selector(openStudio), nil, ",")
-        m.addItem(.separator())
-        add("Browsing Mode", #selector(toggleBrowsing), browsing, "b")
-        m.addItem(.separator())
-        for mode in NameDisplayMode.allCases {
-            add(mode.menuTitle, #selector(pickNameMode(_:)), mode == nameDisplayMode)
-            m.items.last!.representedObject = mode.rawValue
-        }
-        m.addItem(.separator())
-        for (n, w) in waters.enumerated() {
-            add(w.capitalized + " Water", #selector(pickWater(_:)), w == water, "\(n + 1)")
-            m.items.last!.representedObject = w
-        }
-        m.addItem(.separator())
-        add("Low Power (still until you click)", #selector(toggleStill), still)
-        for (label, n) in [("Swim after a click: until covered", 0), ("Swim after a click: 20 s", 20), ("Swim after a click: 60 s", 60)] {
-            add(label, #selector(pickSwim(_:)), n == swim)
-            m.items.last!.representedObject = n
-        }
-        m.addItem(.separator())
-        for (label, f) in [("Motion: 15 fps", 15), ("Motion: 30 fps", 30), ("Motion: 60 fps", 60)] {
-            add(label, #selector(pickFps(_:)), f == fps)
-            m.items.last!.representedObject = f
-        }
-        m.addItem(.separator())
-        add("Reload", #selector(build), nil, "r")
-        add("Open at Login", #selector(toggleLogin), SMAppService.mainApp.status == .enabled)
-        m.addItem(.separator())
-        m.addItem(withTitle: "Quit", action: #selector(NSApp.terminate(_:)), keyEquivalent: "q")
-        item.menu = m
+        menuBarPopover.toggle(relativeTo: sender)
     }
 
     @objc func build() {
@@ -342,6 +359,7 @@ final class App: NSObject, NSApplicationDelegate {
 
     private func refreshStudio() {
         studio.refresh(state: pondState, careByFishId: pondState.careByFishId, water: Water.named(water))
+        syncMenuBarState()
     }
 
     private func periodicCareAndRareTick(interval: Double) {
@@ -395,53 +413,49 @@ final class App: NSObject, NSApplicationDelegate {
         studio.show()
     }
 
-    @objc func pickNameMode(_ i: NSMenuItem) {
-        guard let raw = i.representedObject as? String,
-              let mode = NameDisplayMode(rawValue: raw) else { return }
+    func setNameMode(_ mode: NameDisplayMode) {
         NameDisplayMode.current = mode
         for (_, _, v) in windows {
             v.nameDisplayMode = mode
             v.dirty = true
             v.wake(1)
         }
-        menu()
+        syncMenuBarState()
     }
 
     @objc func toggleStill() {
         prefs.set(!still, forKey: "still")
         for (_, _, v) in windows { v.still = still }
-        menu()
+        syncMenuBarState()
     }
 
-    @objc func pickSwim(_ i: NSMenuItem) {
-        guard let n = i.representedObject as? Int else { return }
+    func setSwim(_ n: Int) {
         prefs.set(n, forKey: "swim")
         for (_, _, v) in windows { v.swim = Double(n) }
-        menu()
+        syncMenuBarState()
     }
 
-    @objc func pickFps(_ i: NSMenuItem) {
-        guard let f = i.representedObject as? Int else { return }
+    func setFps(_ f: Int) {
         prefs.set(f, forKey: "fps")
         for (_, _, v) in windows { v.fps = f; v.resume() }
-        menu()
+        syncMenuBarState()
     }
 
     @objc func toggleBrowsing() {
         prefs.set(!browsing, forKey: "browsing")
         applyBrowsing()
-        menu()
+        syncMenuBarState()
     }
 
-    @objc func pickWater(_ i: NSMenuItem) {
-        guard let w = i.representedObject as? String else { return }
+    func setWater(_ w: String) {
+        guard waters.contains(w) else { return }
         prefs.set(w, forKey: "water")
         fillDesktop()
         // the colours switch in one frame (the web page's ripple is not ported)
         let waterObj = Water.named(w)
         for (_, _, v) in windows { v.setWater(waterObj) }
         refreshStudio()
-        menu()
+        syncMenuBarState()
     }
 
     func watch() {
@@ -545,7 +559,7 @@ final class App: NSObject, NSApplicationDelegate {
         do {
             if svc.status == .enabled { try svc.unregister() } else { try svc.register() }
         } catch { NSSound.beep() }
-        menu()
+        syncMenuBarState()
     }
 
     /// KOI_FPS=1: print each screen's frame rate every 5 s (speed check from a terminal).

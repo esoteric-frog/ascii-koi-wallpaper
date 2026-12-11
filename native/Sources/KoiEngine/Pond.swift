@@ -33,6 +33,8 @@ public struct FishSnapshot: Equatable, Sendable {
     public let headY: Double
     public let centerX: Double
     public let centerY: Double
+    public let sideMinX: Double
+    public let sideMaxX: Double
     public let isRareVisitor: Bool
     public let rareId: String?
     public let hunger: Double
@@ -692,6 +694,27 @@ public final class Pond {
         let hx = headX(f), hy = headY(f)
         let cx = hx + (Double(f.nodes[6]) + Double(f.nodes[8])) * 0.5 * K
         let cy = hy + (Double(f.nodes[7]) + Double(f.nodes[9])) * 0.5 * K
+        let L = f.L0 * K
+        let profile = f.spec.species.profile
+        let bandHalfH = 14.0
+        var sideMinX = cx - 18.0
+        var sideMaxX = cx + 18.0
+        for n in 0..<N {
+            let nx = hx + Double(f.nodes[n * 2]) * K
+            let ny = hy + Double(f.nodes[n * 2 + 1]) * K
+            let s = Double(n) / Double(N - 1)
+            let rBody = s <= profile.bodyEnd
+                ? halfW(s, profile: profile, widthScale: f.spec.widthScale, fatness: f.fatness)
+                : tailW(s, profile: profile, tailFlare: f.spec.tailFlare)
+            let finAllowance = (s >= 0.15 && s <= 0.48)
+                ? (profile.pecReach * f.spec.finStyle.reachMultiplier * 0.72)
+                : 0.0
+            let rNode = max(rBody, finAllowance) * L + 4.0
+            if abs(ny - cy) <= rNode + bandHalfH {
+                sideMinX = min(sideMinX, nx - rNode)
+                sideMaxX = max(sideMaxX, nx + rNode)
+            }
+        }
         return FishSnapshot(
             id: f.id,
             name: f.spec.name,
@@ -699,6 +722,8 @@ public final class Pond {
             headY: hy,
             centerX: cx,
             centerY: cy,
+            sideMinX: sideMinX,
+            sideMaxX: sideMaxX,
             isRareVisitor: f.isRareVisitor,
             rareId: f.spec.rareId,
             hunger: f.care?.hunger ?? 0.0,
