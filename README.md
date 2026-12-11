@@ -8,11 +8,13 @@
   <img src="https://img.shields.io/badge/Swift-5.10%20·%20Metal-E8784F?style=flat-square&logo=swift&logoColor=white" alt="Swift 5.10 and Metal">
   <a href="https://github.com/esoteric-frog/ascii-koi-wallpaper/releases/latest"><img src="https://img.shields.io/github/v/release/esoteric-frog/ascii-koi-wallpaper?style=flat-square&color=0E2A32&label=download" alt="Latest release"></a>
   <a href="LICENSE"><img src="https://img.shields.io/github/license/esoteric-frog/ascii-koi-wallpaper?style=flat-square&color=5A7D86" alt="MIT License"></a>
+  <a href="https://github.com/pursurer/ascii-koi"><img src="https://img.shields.io/badge/based%20on-pursurer%2Fascii--koi-0E2A32?style=flat-square&logo=github&logoColor=white" alt="Based on pursurer/ascii-koi"></a>
 </p>
 
 <p align="center">
   <b>ASCII Koi Wallpaper turns your Mac desktop into a living Metal-rendered koi pond.</b><br>
-  Click bare desktop to feed the fish, double-click any fish to name it, and control everything from the menu bar.
+  Click bare desktop to feed the fish, double-click any fish to name it, and control everything from the menu bar.<br>
+  Built on <a href="https://github.com/pursurer/ascii-koi"><b>pursurer/ascii-koi</b></a> by <a href="https://github.com/pursurer"><b>pursurer</b></a> (MIT).
 </p>
 
 <p align="center">
