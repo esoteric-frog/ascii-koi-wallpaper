@@ -6,3 +6,5 @@ native/.build/
 native/Checks/Fixtures/pond-*.json
 native/Checks/Fixtures/mark-*.json
 native/Checks/Fixtures/shots/
+__pycache__/
+*.pyc
