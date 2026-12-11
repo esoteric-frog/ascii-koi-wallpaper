@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="./assets/readme/hero.svg" width="100%" alt="ASCII Koi Wallpaper running behind macOS desktop icons with a deep teal pond, serif clock, swimming koi with side-floating name tags, and a frosted-glass menu bar popover.">
+  <img src="./assets/readme/hero.png" width="100%" alt="ASCII Koi Wallpaper running behind macOS desktop icons with a deep teal pond, serif clock, swimming koi with side-floating name tags, and a frosted-glass menu bar popover.">
 </p>
 
 <p align="center">
