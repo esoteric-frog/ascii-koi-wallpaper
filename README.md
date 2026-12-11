@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="./assets/readme/hero.png" width="100%" alt="ASCII Koi Wallpaper running behind macOS desktop icons with a deep teal pond, serif clock, swimming koi with side-floating name tags, and a frosted-glass menu bar popover.">
+  <img src="./assets/readme/hero.png" width="100%" alt="Live screenshot of ASCII Koi Wallpaper running in Metal on macOS with glowing ASCII serif clock, swimming koi, and side-floating fish name tags.">
 </p>
 
 <p align="center">
@@ -25,23 +25,56 @@
 
 ## Credits
 
-This project is built on top of [**pursurer/ascii-koi**](https://github.com/pursurer/ascii-koi) by [pursurer](https://github.com/pursurer) (MIT License). The original web koi simulation, ASCII glyph rendering, water palettes, and clock typography come from `pursurer/ascii-koi`; this repo ports the pond to native Swift + Metal for macOS desktop wallpaper use and adds the menu bar popover, Pond Studio, rare visitors, and fish naming.
+This project is built on top of [**pursurer/ascii-koi**](https://github.com/pursurer/ascii-koi) by [pursurer](https://github.com/pursurer) (MIT License). The original web koi simulation, ASCII glyph rendering, water palettes, and clock typography come from `pursurer/ascii-koi`; this repo ports the pond to native Swift + Metal for macOS desktop wallpaper use and adds the menu bar popover, Pond Studio, 10 pond species, 25 rare trophy visitors, and fish naming.
 
 ## Try it first
 
 No Mac needed to preview the pond. Open the [**interactive try-it page**](https://esoteric-frog.github.io/ascii-koi-wallpaper/) in your browser to feed the koi, watch the caustics, and switch waters.
 
-## Features
+---
+
+## Major features
+
+### 1. Native Metal desktop wallpaper
+
+The pond renders directly on the GPU behind your desktop icons on every connected display, with no WebKit process and minimal CPU usage.
+
+- **Three water themes:** Switch instantly between **Pond** (deep teal), **Black** (obsidian ink), and **Light** (warm parchment). Your real macOS desktop color is matched automatically so the menu bar tints cleanly, and your original wallpaper is restored on Quit.
+- **Smart power saving:** Automatically pauses rendering whenever windows cover the desktop or the screen locks. Enable **Low power** to keep the pond still until you click to feed.
+- **Interactive feeding & side-floating name tags:** Click bare desktop to drop food pellets and ripples. Double-click any fish to name or rename it; name tags float cleanly beside each fish without covering its body.
+
+### 2. Native macOS menu bar popover
+
+Click the monochrome koi icon in your menu bar to control every pond setting without opening a full settings window.
 
 <p align="center">
-  <img src="./assets/readme/features.svg" width="100%" alt="Three feature cards: Native Metal engine that pauses when covered or locked, Menu bar popover with water swatches and frame rate controls, and Pond Studio with 10 species and 25 rare trophy fish.">
+  <img src="./assets/readme/menubar-popover.png" width="338" alt="Screenshot of the Koi Wallpaper menu bar popover showing Pond, Black, and Light water swatches, Browsing mode and Low power tiles, Fish names, Motion, Swim after click controls, Open at login, Reload, and Quit.">
 </p>
 
-- **Native Swift + Metal rendering:** Draws directly behind your desktop icons across every connected display with no WebKit process.
-- **Smart power management:** Automatically pauses whenever windows cover the desktop or the screen locks, plus a one-click **Low power** mode (stays still until you click).
-- **Menu bar popover:** Click the monochrome koi icon in the menu bar to switch between **Pond**, **Black**, and **Light** water, toggle **Browsing mode**, adjust frame rate (`15` / `30` / `60 fps`), set **Fish names** (`Always` / `Hover` / `Off`), or open **Pond Studio**.
-- **Pond Studio & rare fish:** Customize 10 pond species (koi, fantail, minnow, loach, catfish, turtle, ray, axolotl, crayfish, frog), catch 25 rare visitors, and double-click any fish to give it a side-floating name tag.
-- **Clean exit:** Temporarily matches your desktop picture to the water tone so the macOS menu bar tints cleanly, and restores your original wallpaper on Quit.
+- **Visual water swatches:** Preview and switch between **Pond**, **Black**, and **Light** water (`⌘1`–`⌘3`).
+- **Browsing mode (`⌘B`):** Bring the pond above desktop icons when you want to click and feed anywhere directly.
+- **Low power & motion controls:** Choose **15 / 30 / 60 fps**, toggle **Low power** (still until clicked), and set how long fish swim after a click (**Covered**, **20 s**, or **60 s**).
+- **Name tag display:** Toggle fish names between **Always**, **Hover**, and **Off**.
+- **Open at login:** Native `SMAppService` toggle plus quick **Reload** (`⌘R`) and **Quit** (`⌘Q`) actions (also available on right-click).
+
+### 3. Pond Studio: 10 species & custom fish designer
+
+Open **Pond Studio** (`⌘,`) to design custom fish with a live Metal preview, manage named fish, and browse your rare catch collection.
+
+<p align="center">
+  <img src="./assets/readme/pond-studio.png" width="560" alt="Screenshot of Pond Studio showing a live Metal preview of a Kohaku koi, Designer, Named Fish, and Rare Collection tabs, species picker, shape and motion sliders, fin length, barbels toggle, and markings and palette controls.">
+</p>
+
+- **10 pond species:** Classic Koi, Fantail Goldfish, Minnow, Loach, Catfish, Pond Turtle, Freshwater Ray, Axolotl, Crayfish, and Pond Frog (with hop bursts and reactive darting).
+- **Deep customization:** Tune length, body width, tail flare, swim speed, fin length (**Short / Standard / Flowing**), barbels, markings (**Kohaku, Sanke, Showa, Tancho, Calico, Striped, Solid**), and custom color harmonies, or hit **Randomize All**.
+- **Multi-monitor roster:** Named and custom fish distribute uniquely across all connected displays so the same named fish never duplicates across screens.
+
+### 4. 25 rare trophy visitors & cozy fish care
+
+- **25 rare visitors:** Sparkling rare species visit the pond on an active-time schedule. Click a rare visitor to catch it, name it, and unlock it in your **Rare Collection** where you can toggle it in or out of your pond anytime.
+- **Cozy hunger & care:** Named fish track wall-clock hunger and overfeeding plumpness in Pond Studio, and you can feed any named fish directly from the **Named Fish** tab.
+
+---
 
 ## Install on macOS
 
