@@ -1,0 +1,11 @@
+name: Feature request
+description: Suggest an improvement or new pond feature
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: idea
+    attributes:
+      label: Idea
+      description: Describe what you would like to see and why it helps.
+    validations:
+      required: true

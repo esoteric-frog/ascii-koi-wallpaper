@@ -1,0 +1,35 @@
+name: CI
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+
+jobs:
+  build-and-check:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build KoiWallpaper (release)
+        working-directory: native
+        run: swift build -c release --product KoiWallpaper
+      - name: Build KoiChecks (release)
+        working-directory: native
+        run: swift build -c release --product KoiChecks
+      - name: Run CPU engine and geometry checks
+        working-directory: native
+        run: |
+          for check in \
+            spec-default-koi-profile \
+            store-roundtrip-and-corrupt-fallback \
+            store-multi-screen-unique-distribution \
+            species-and-fatness-geometry \
+            pattern-styles-skin \
+            hunger-and-overfeeding-fatness \
+            pond-hit-test-named-fish \
+            rare-catalog-25-unique \
+            rare-catch-and-no-duplicate \
+            color-harmony-and-full-randomizer \
+            name-tag-side-bounds-clear-body
+          do
+            .build/release/KoiChecks "$check"
+          done

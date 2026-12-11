@@ -1,0 +1,36 @@
+name: Release
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install librsvg for icon generation
+        run: brew install librsvg
+      - name: Run engine checks
+        working-directory: native
+        run: |
+          swift build -c release --product KoiChecks
+          for check in \
+            spec-default-koi-profile \
+            store-roundtrip-and-corrupt-fallback \
+            species-and-fatness-geometry \
+            pond-hit-test-named-fish \
+            name-tag-side-bounds-clear-body
+          do
+            .build/release/KoiChecks "$check"
+          done
+      - name: Build Koi Wallpaper.app
+        run: ./app/build.sh
+      - name: Package Koi-Wallpaper.zip
+        run: ditto -c -k --keepParent "Koi Wallpaper.app" Koi-Wallpaper.zip
+      - name: Publish GitHub Release
+        run: gh release create "$GITHUB_REF_NAME" Koi-Wallpaper.zip --title "Koi Wallpaper $GITHUB_REF_NAME" --generate-notes
+        env:
+          GH_TOKEN: ${{ github.token }}

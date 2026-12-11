@@ -1,0 +1,50 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 260" width="1120" height="260">
+  <defs>
+    <linearGradient id="cardGrad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#112b33"/>
+      <stop offset="100%" stop-color="#0b1f25"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Card 1: Native Metal Pond -->
+  <g transform="translate(12, 14)">
+    <rect width="348" height="232" rx="16" fill="url(#cardGrad)" stroke="#ebe6dc" stroke-opacity="0.14"/>
+    <circle cx="38" cy="40" r="16" fill="#e8784f" fill-opacity="0.18"/>
+    <circle cx="38" cy="40" r="6" fill="#e8784f"/>
+    <text x="66" y="45" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="16" font-weight="600" fill="#ebe6dc">Native Metal engine</text>
+    <text x="24" y="84" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="13" fill="#b4cbd1">Runs behind desktop icons on every</text>
+    <text x="24" y="104" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="13" fill="#b4cbd1">monitor with zero WebKit overhead.</text>
+    <text x="24" y="142" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" fill="#7ec2cc">• Pauses when windows cover desktop</text>
+    <text x="24" y="164" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" fill="#7ec2cc">• Pauses when screen locks</text>
+    <text x="24" y="186" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" fill="#7ec2cc">• 15 / 30 / 60 fps + Low Power mode</text>
+    <text x="24" y="208" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" fill="#7ec2cc">• Restores your wallpaper on Quit</text>
+  </g>
+
+  <!-- Card 2: Menu Bar Control -->
+  <g transform="translate(386, 14)">
+    <rect width="348" height="232" rx="16" fill="url(#cardGrad)" stroke="#ebe6dc" stroke-opacity="0.14"/>
+    <circle cx="38" cy="40" r="16" fill="#33c79e" fill-opacity="0.18"/>
+    <circle cx="38" cy="40" r="6" fill="#33c79e"/>
+    <text x="66" y="45" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="16" font-weight="600" fill="#ebe6dc">Menu bar popover</text>
+    <text x="24" y="84" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="13" fill="#b4cbd1">Switch water themes, frame rate, and</text>
+    <text x="24" y="104" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="13" fill="#b4cbd1">name tags in one click from the bar.</text>
+    <text x="24" y="142" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" fill="#7ec2cc">• Pond, Black, and Light water</text>
+    <text x="24" y="164" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" fill="#7ec2cc">• Browsing mode for direct clicks</text>
+    <text x="24" y="186" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" fill="#7ec2cc">• Name tags: Always / Hover / Off</text>
+    <text x="24" y="208" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" fill="#7ec2cc">• Open at Login via SMAppService</text>
+  </g>
+
+  <!-- Card 3: Pond Studio & Rare Fish -->
+  <g transform="translate(760, 14)">
+    <rect width="348" height="232" rx="16" fill="url(#cardGrad)" stroke="#ebe6dc" stroke-opacity="0.14"/>
+    <circle cx="38" cy="40" r="16" fill="#f0c76e" fill-opacity="0.18"/>
+    <circle cx="38" cy="40" r="6" fill="#f0c76e"/>
+    <text x="66" y="45" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="16" font-weight="600" fill="#ebe6dc">Pond Studio &amp; rare fish</text>
+    <text x="24" y="84" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="13" fill="#b4cbd1">Design custom koi and pond creatures,</text>
+    <text x="24" y="104" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="13" fill="#b4cbd1">name any fish, and catch rare visitors.</text>
+    <text x="24" y="142" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" fill="#7ec2cc">• 10 species (koi, turtle, ray, frog)</text>
+    <text x="24" y="164" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" fill="#7ec2cc">• 25 rare trophy fish to catch</text>
+    <text x="24" y="186" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" fill="#7ec2cc">• Double-click any fish to name it</text>
+    <text x="24" y="208" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" fill="#7ec2cc">• Click bare desktop to feed the pond</text>
+  </g>
+</svg>
