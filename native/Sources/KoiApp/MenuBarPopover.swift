@@ -128,7 +128,7 @@ final class MenuBarPopoverController: NSObject, NSPopoverDelegate {
         var dismissHandler: (() -> Void)?
         let root = MenuBarPopoverView(state: state, onDismiss: { dismissHandler?() })
         let hosting = NSHostingController(rootView: root)
-        hosting.sizingOptions = [.preferredContentSize]
+        hosting.sizingOptions = []
         self.hosting = hosting
         super.init()
 
@@ -142,6 +142,7 @@ final class MenuBarPopoverController: NSObject, NSPopoverDelegate {
     }
 
     var isShown: Bool { popover.isShown }
+    var windowFrame: NSRect? { popover.contentViewController?.view.window?.frame }
 
     func toggle(relativeTo button: NSStatusBarButton) {
         if popover.isShown {
@@ -163,13 +164,10 @@ final class MenuBarPopoverController: NSObject, NSPopoverDelegate {
     }
 
     private func updateContentSize(for screen: NSScreen?) {
-        hosting.view.frame = NSRect(x: 0, y: 0, width: Self.popoverWidth, height: 10)
-        hosting.view.layoutSubtreeIfNeeded()
-        let fitting = hosting.view.fittingSize
+        let fitting = hosting.sizeThatFits(in: NSSize(width: Self.popoverWidth, height: .greatestFiniteMagnitude))
         let maxH = ((screen ?? NSScreen.main)?.visibleFrame.height ?? 720) - 24
         let height = min(max(200, ceil(fitting.height)), max(200, floor(maxH)))
         let size = NSSize(width: Self.popoverWidth, height: height)
-        hosting.preferredContentSize = size
         popover.contentSize = size
     }
 

@@ -74,6 +74,22 @@ final class App: NSObject, NSApplicationDelegate {
             ws.addObserver(forName: n, object: nil, queue: .main) { [weak self] _ in self?.watch() }
         }
         if ProcessInfo.processInfo.environment["KOI_FPS"] != nil { measure() }
+        if ProcessInfo.processInfo.environment["KOI_POPOVER_PROBE"] != nil { probePopover(round: 0) }
+    }
+
+    private func probePopover(round: Int) {
+        guard round < 4, let button = item.button else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
+            guard let self else { return }
+            self.menuBarPopover.show(relativeTo: button)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
+                let pop = self.menuBarPopover.windowFrame ?? .zero
+                let btn = button.window?.frame ?? .zero
+                FileHandle.standardError.write("POPOVER round=\(round) pop=\(pop) popTop=\(pop.maxY) btnBottom=\(btn.minY)\n".data(using: .utf8)!)
+                self.menuBarPopover.close()
+                self.probePopover(round: round + 1)
+            }
+        }
     }
 
     // macOS tints the menu bar from the REAL desktop picture, not from our window:
