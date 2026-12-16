@@ -66,6 +66,7 @@ public final class Fish {
     var lastSparkle = -1.0
     var nextHop = 0.0
     var departed = false
+    var isPadFrog = false
     var fatness: Double { care?.fatness ?? 0.0 }
 
     var variety: String, colour: String
@@ -191,6 +192,8 @@ public final class Pond {
     /// When the GPU draws the cells, it also writes the tint; the marks read it from here (nCells long).
     public var tintSource: (UnsafePointer<UInt32>, UnsafePointer<Float>)?
     var fish: [Fish] = []
+    var pads: [LilyPadSpec] = []
+    var padFrogs: [PadFrog] = []
     var rings: [Ring] = [], food: [Pellet] = [], bubbles: [Bubble] = []
     var plan: [(at: Double, fn: () -> Void)] = []
     var planAt = 0
@@ -564,6 +567,7 @@ public final class Pond {
     public func advance(_ dt: Double) {
         t += dt
         step(dt)
+        stepFrogs()
         stepRings()
         stepFood(dt)
     }
@@ -653,7 +657,7 @@ public final class Pond {
     public var onDepart: ((Departure) -> Bool)?
 
     private func depart(_ f: Fish, movingRight: Bool) -> Bool {
-        guard let onDepart, onDepart(Departure(spec: f.spec, care: f.care, isCustom: f.isCustom, movingRight: movingRight, ny: f.ny, angle: f.a)) else { return false }
+        guard !f.isPadFrog, let onDepart, onDepart(Departure(spec: f.spec, care: f.care, isCustom: f.isCustom, movingRight: movingRight, ny: f.ny, angle: f.a)) else { return false }
         f.departed = true
         return true
     }
@@ -796,7 +800,7 @@ public final class Pond {
     }
 
     public func hitTest(x: Double, y: Double, radiusPad: Double = 18) -> FishSnapshot? {
-        let visible = fish.filter { $0.seen > 0.05 }
+        let visible = fish.filter { $0.seen > 0.05 && !$0.isPadFrog }
         let ordered = visible.sorted { a, b in
             if a.isRareVisitor != b.isRareVisitor { return a.isRareVisitor && !b.isRareVisitor }
             return a.depth > b.depth

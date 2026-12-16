@@ -349,6 +349,7 @@ extension Pond {
 
     // pond.js:668-706
     func drawFood(_ cx: inout Canvas) {
+        drawPads(&cx)
         if food.isEmpty && bubbles.isEmpty { return }
         let dpr = self.dpr
         @inline(__always) func px(_ v: Double) -> Double { jsRound(v * dpr) / dpr }

@@ -149,6 +149,7 @@ final class App: NSObject, NSApplicationDelegate {
         s.onSelectNameMode = { [weak self] mode in self?.setNameMode(mode) }
         s.onSelectFps = { [weak self] f in self?.setFps(f) }
         s.onSelectSwim = { [weak self] n in self?.setSwim(n) }
+        s.onAddLilyPad = { [weak self] in self?.addLilyPad() }
         s.onToggleLogin = { [weak self] in self?.toggleLogin() }
         s.onReload = { [weak self] in self?.build() }
         s.onQuit = { NSApp.terminate(nil) }
@@ -309,6 +310,13 @@ final class App: NSObject, NSApplicationDelegate {
             self.syncRosters()
             self.refreshStudio()
         }
+        studio.model.onClearLilyPads = { [weak self] in
+            guard let self else { return }
+            self.pondState.clearLilyPads()
+            self.store.save(self.pondState)
+            self.syncRosters()
+            self.refreshStudio()
+        }
         studio.model.onBackgroundCountChanged = { [weak self] count in
             guard let self else { return }
             self.pondState.backgroundFishCount = max(0, min(14, count))
@@ -344,6 +352,8 @@ final class App: NSObject, NSApplicationDelegate {
         for (idx, (_, _, v)) in windows.enumerated() {
             let bucket = idx < buckets.count ? buckets[idx] : []
             v.pond.loadRoster(custom: bucket, backgroundSlots: pondState.visibleBackgroundSlots, care: pondState.careByFishId)
+            let pads = pondState.lilyPads.filter { $0.screen % windows.count == idx }
+            v.pond.setLilyPads(pads, frogs: pondState.frogs)
             v.pond.applyWallClock(now: now)
             v.dirty = true
             v.wake(2)
@@ -352,11 +362,27 @@ final class App: NSObject, NSApplicationDelegate {
     }
 
     private func syncCareFromPonds() {
+        var homes: [UUID: UUID] = [:]
         for (_, _, v) in windows {
             for (id, care) in v.pond.careByFishId() {
                 pondState.careByFishId[id] = care
             }
+            for frog in v.pond.frogHomes() { homes[frog.id] = frog.padId }
         }
+        for i in pondState.frogs.indices {
+            if let pad = homes[pondState.frogs[i].id] { pondState.frogs[i].padId = pad }
+        }
+    }
+
+    func addLilyPad() {
+        let menuScreen = item.button?.window?.screen
+        let idx = windows.firstIndex(where: { $0.0 == menuScreen }) ?? 0
+        var rng = SystemRandomNumberGenerator()
+        syncCareFromPonds()
+        guard pondState.addLilyPad(screen: idx, using: &rng) != nil else { return }
+        store.save(pondState)
+        syncRosters()
+        refreshStudio()
     }
 
     private func applyFishName(fishId: UUID, in view: PondView, newName: String?) {

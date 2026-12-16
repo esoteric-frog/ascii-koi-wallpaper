@@ -1,0 +1,108 @@
+import Foundation
+import KoiEngine
+import KoiRender
+
+struct SeededRNG: RandomNumberGenerator {
+    var state: UInt64
+    mutating func next() -> UInt64 {
+        state &+= 0x9E37_79B9_7F4A_7C15
+        var z = state
+        z = (z ^ (z >> 30)) &* 0xBF58_476D_1CE4_E5B9
+        z = (z ^ (z >> 27)) &* 0x94D0_49BB_1331_11EB
+        return z ^ (z >> 31)
+    }
+}
+
+func registerLilyPads() {
+    check("pads-place-at-open-spots-with-cap") {
+        var state = SavedPondState.empty()
+        var rng = SeededRNG(state: 7)
+        for _ in 0..<20 { state.addLilyPad(screen: 0, using: &rng) }
+        let pads = state.lilyPads
+        expect(pads.count == SavedPondState.maxPadsPerScreen, "pads capped at 12 per screen, got \(pads.count)")
+        for (i, a) in pads.enumerated() {
+            expect((0.1...0.9).contains(a.x) && (0.22...0.78).contains(a.y), "pad inside the pond")
+            for b in pads[(i + 1)...] { expect(hypot(a.x - b.x, a.y - b.y) >= 0.16, "pads do not overlap") }
+        }
+        expect(state.addLilyPad(screen: 1, using: &rng) != nil, "another screen has its own cap")
+    }
+
+    check("frogs-come-with-pads-and-never-exceed-them") {
+        var state = SavedPondState.empty()
+        var rng = SeededRNG(state: 11)
+        for _ in 0..<12 { state.addLilyPad(screen: 0, using: &rng) }
+        expect(!state.frogs.isEmpty, "some pads bring a frog")
+        expect(state.frogs.count <= state.lilyPads.count, "frogs never outnumber pads")
+        let padIds = Set(state.lilyPads.map(\.id))
+        expect(state.frogs.allSatisfy { padIds.contains($0.padId) }, "every frog sits on a real pad")
+        state.clearLilyPads()
+        expect(state.lilyPads.isEmpty && state.frogs.isEmpty, "clear removes pads and their frogs")
+    }
+
+    check("pads-and-frogs-roundtrip") {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("koi-pads-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = PondStore(url: dir.appendingPathComponent("pond-state.json"))
+        var state = SavedPondState.empty()
+        var rng = SeededRNG(state: 3)
+        for _ in 0..<4 { state.addLilyPad(screen: 0, using: &rng) }
+        store.save(state)
+        let loaded = store.load()
+        expect(loaded.lilyPads == state.lilyPads && loaded.frogs == state.frogs, "pads and frogs survive a restart")
+    }
+
+    check("frog-hops-dives-swims-and-climbs-back") {
+        let pond = Pond(width: 1600, height: 1000, dpr: 1, water: .pond)
+        pond.loadRoster(custom: [], backgroundSlots: [], care: [:])
+        let pads = [
+            LilyPadSpec(id: UUID(uuidString: "00000000-0000-0000-0000-0000000000a1")!, x: 0.25, y: 0.4, size: 3.4, screen: 0),
+            LilyPadSpec(id: UUID(uuidString: "00000000-0000-0000-0000-0000000000a2")!, x: 0.7, y: 0.6, size: 3.4, screen: 0),
+        ]
+        let frog = FrogSpec(id: UUID(uuidString: "00000000-0000-0000-0000-0000000000f1")!, padId: pads[0].id)
+        pond.setLilyPads(pads, frogs: [frog])
+        var seen = Set<FrogState>(), padsVisited = Set<UUID>(), swimHeads = 0
+        var sittingOffPad = 0, climbedBack = false, wasSwimming = false
+        for _ in 0..<(240 * 30) {
+            pond.advance(1.0 / 30)
+            guard let s = pond.frogSnapshots().first else { expect(false, "frog vanished"); return }
+            seen.insert(s.state)
+            if s.state == .sitting {
+                padsVisited.insert(s.padId)
+                if let c = pond.padCenter(s.padId), hypot(c.x - s.x, c.y - s.y) > 0.5 { sittingOffPad += 1 }
+                if wasSwimming { climbedBack = true }
+            }
+            if s.state == .swimming, pond.fishSnapshots().contains(where: { $0.id == frog.id && $0.species == .frog }) { swimHeads += 1 }
+            wasSwimming = s.state == .swimming
+        }
+        expect(seen == [.sitting, .hopping, .swimming], "frog sits, hops and swims, saw \(seen)")
+        expect(padsVisited.count == 2, "frog sat on both pads")
+        expect(sittingOffPad == 0, "a sitting frog is always on its pad centre")
+        expect(swimHeads > 0, "a swimming frog swims as a frog in the pond")
+        expect(climbedBack, "frog climbs back onto a pad after a swim")
+    }
+
+    check("pads-draw-over-the-pond") {
+        let pond = Pond(width: 1200, height: 800, dpr: 1, water: .pond)
+        pond.loadRoster(custom: [], backgroundSlots: [], care: [:])
+        let before = pond.render(dim: nil).count
+        pond.setLilyPads([LilyPadSpec(x: 0.5, y: 0.5, size: 3, screen: 0)], frogs: [])
+        let ops = pond.render(dim: nil)
+        let padGlyphs = ops.filter { if case let .text(g, _, _, _, _, _) = $0 { return g == "%" || g == "#" || g == "o" || g == "+" }; return false }
+        expect(ops.count > before && padGlyphs.count > 10, "a pad adds leaf glyphs, got \(padGlyphs.count)")
+    }
+
+    check("pads-shot") {
+        guard let dir = ProcessInfo.processInfo.environment["KOI_SHOT"], let r = Renderer() else { return }
+        for water in ["pond", "black", "light"] {
+            let pond = Pond(width: 1200, height: 700, dpr: 2, water: Water.named(water))
+            pond.loadRoster(custom: [], backgroundSlots: [0, 1, 2, 3, 4, 5], care: [:])
+            let pads = [LilyPadSpec(x: 0.3, y: 0.4, size: 5.5, screen: 0), LilyPadSpec(x: 0.62, y: 0.58, size: 4.6, screen: 0), LilyPadSpec(x: 0.8, y: 0.3, size: 6.2, screen: 0)]
+            pond.setLilyPads(pads, frogs: pads.map { FrogSpec(padId: $0.id) })
+            for _ in 0..<(9 * 60) { pond.advance(1.0 / 60) }
+            let tex = r.makeTarget(width: 2400, height: 1400)
+            r.draw(pond.render(dim: nil), scale: 2, into: tex).waitUntilCompleted()
+            savePNG(r.read(tex), 2400, 1400, URL(fileURLWithPath: dir).appendingPathComponent("pads-\(water).png"))
+        }
+    }
+}

@@ -109,6 +109,7 @@ final class MenuBarState: ObservableObject {
     var onSelectNameMode: ((NameDisplayMode) -> Void)?
     var onSelectFps: ((Int) -> Void)?
     var onSelectSwim: ((Int) -> Void)?
+    var onAddLilyPad: (() -> Void)?
     var onToggleLogin: (() -> Void)?
     var onReload: (() -> Void)?
     var onQuit: (() -> Void)?
@@ -302,6 +303,7 @@ private struct MenuBarPopoverView: View {
             headerSection
             waterSection
             modeTilesSection
+            lilyPadButton
             settingsCardSection
             footerSection
         }
@@ -425,6 +427,29 @@ private struct MenuBarPopoverView: View {
                 }
             }
         }
+    }
+
+    private var lilyPadButton: some View {
+        Button {
+            state.onAddLilyPad?()
+        } label: {
+            HStack(spacing: 8) {
+                Image(systemName: "leaf.circle.fill")
+                    .foregroundStyle(Color(red: 0.36, green: 0.66, blue: 0.40))
+                Text("Drop a lily pad")
+                    .font(.system(size: 12, weight: .medium))
+                Spacer()
+                Text("frogs may come")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 9)
+            .background(cardFill, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(cardBorder, lineWidth: 1))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(TactilePressStyle())
     }
 
     // MARK: Grouped Settings Card

@@ -49,6 +49,7 @@ final class PondStudioModel: ObservableObject {
     var onSetTanked: ((UUID, Bool) -> Void)?
     var onTankBackground: ((Int) -> Void)?
     var onBackgroundCountChanged: ((Int) -> Void)?
+    var onClearLilyPads: (() -> Void)?
 
     var editableCustomFish: [FishSpec] {
         state.customFish.filter { $0.rareId == nil }
@@ -450,6 +451,12 @@ private struct DesignerTabView: View {
                     )
 
                     Spacer()
+
+                    Text("Lily pads: \(model.state.lilyPads.count) · Frogs: \(model.state.frogs.count)")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Button("Clear pads") { model.onClearLilyPads?() }
+                        .disabled(model.state.lilyPads.isEmpty)
 
                     Button(model.editingFishId == nil ? "Add to Pond" : "Save Changes") {
                         model.saveDraft()
