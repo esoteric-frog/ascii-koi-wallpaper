@@ -20,6 +20,8 @@ private extension FishRGB {
 final class PondStudioModel: ObservableObject {
     enum Tab: String, CaseIterable, Identifiable {
         case designer = "Designer"
+        case pond = "Pond"
+        case tank = "Tank"
         case named = "Named Fish"
         case rare = "Rare Collection"
         var id: String { rawValue }
@@ -44,7 +46,8 @@ final class PondStudioModel: ObservableObject {
     var onRenameFish: ((UUID, String?) -> Void)?
     var onRemoveFish: ((UUID) -> Void)?
     var onFeedFish: ((UUID) -> Void)?
-    var onToggleRareInPond: ((String, Bool) -> Void)?
+    var onSetTanked: ((UUID, Bool) -> Void)?
+    var onTankBackground: ((Int) -> Void)?
     var onBackgroundCountChanged: ((Int) -> Void)?
 
     var editableCustomFish: [FishSpec] {
@@ -204,10 +207,11 @@ final class PondStudioController: NSObject, NSWindowDelegate {
     }
 }
 
-private struct LiveFishPreview: NSViewRepresentable {
+struct LiveFishPreview: NSViewRepresentable {
     let spec: FishSpec
     let water: Water
     let active: Bool
+    var fps = 30
 
     func makeNSView(context: Context) -> PondView {
         let view = PondView(
@@ -216,7 +220,7 @@ private struct LiveFishPreview: NSViewRepresentable {
             scale: PondView.prefScale,
             previewOnly: true
         )
-        view.fps = 30
+        view.fps = fps
         view.setPreviewSpec(spec)
         view.covered = !active
         return view
@@ -251,6 +255,10 @@ private struct PondStudioView: View {
                 switch model.selectedTab {
                 case .designer:
                     DesignerTabView(model: model)
+                case .pond:
+                    StudioPondTabView(model: model)
+                case .tank:
+                    StudioTankTabView(model: model)
                 case .named:
                     NamedFishTabView(model: model)
                 case .rare:
@@ -541,7 +549,7 @@ private struct NamedFishRow: View {
                             .background(Color.accentColor.opacity(0.16), in: Capsule())
                     }
                     if !fish.inPond {
-                        Text("Resting")
+                        Text("Tanked")
                             .font(.caption2)
                             .foregroundStyle(.secondary)
                     }
@@ -568,14 +576,17 @@ private struct NamedFishRow: View {
                 }
                 .controlSize(.small)
 
-                Button(fish.rareId == nil ? "Remove" : "Rest", role: .destructive) {
-                    if let rid = fish.rareId {
-                        model.onToggleRareInPond?(rid, false)
-                    } else {
-                        model.onRemoveFish?(fish.id)
-                    }
+                Button(fish.inPond ? "Tank" : "Release") {
+                    model.onSetTanked?(fish.id, fish.inPond)
                 }
                 .controlSize(.small)
+
+                if fish.rareId == nil {
+                    Button("Remove", role: .destructive) {
+                        model.onRemoveFish?(fish.id)
+                    }
+                    .controlSize(.small)
+                }
             }
 
             HStack(spacing: 16) {
@@ -703,11 +714,9 @@ private struct RareSlotCard: View {
                             model.onRenameFish?(trophy.id, trimmed.isEmpty ? nil : trimmed)
                         }
 
-                    Toggle("In Pond", isOn: Binding(
-                        get: { trophy.inPond },
-                        set: { model.onToggleRareInPond?(def.id, $0) }
-                    ))
-                    .toggleStyle(.switch)
+                    Button(trophy.inPond ? "Tank" : "Release") {
+                        model.onSetTanked?(trophy.id, trophy.inPond)
+                    }
                     .controlSize(.mini)
                     .font(.caption2)
                 }

@@ -293,10 +293,17 @@ final class App: NSObject, NSApplicationDelegate {
                 }
             }
         }
-        studio.model.onToggleRareInPond = { [weak self] rareId, isOn in
+        studio.model.onSetTanked = { [weak self] fishId, tanked in
             guard let self else { return }
-            guard let idx = self.pondState.customFish.firstIndex(where: { $0.rareId == rareId }) else { return }
-            self.pondState.customFish[idx].inPond = isOn
+            self.syncCareFromPonds()
+            self.pondState.setTanked(fishId, tanked)
+            self.store.save(self.pondState)
+            self.syncRosters()
+            self.refreshStudio()
+        }
+        studio.model.onTankBackground = { [weak self] slot in
+            guard let self else { return }
+            self.pondState.tankBackground(slot: slot)
             self.store.save(self.pondState)
             self.syncRosters()
             self.refreshStudio()
@@ -316,7 +323,7 @@ final class App: NSObject, NSApplicationDelegate {
         let now = Date().timeIntervalSince1970
         for (idx, (_, _, v)) in windows.enumerated() {
             let bucket = idx < buckets.count ? buckets[idx] : []
-            v.pond.loadRoster(custom: bucket, backgroundCount: pondState.backgroundFishCount, care: pondState.careByFishId)
+            v.pond.loadRoster(custom: bucket, backgroundSlots: pondState.visibleBackgroundSlots, care: pondState.careByFishId)
             v.pond.applyWallClock(now: now)
             v.dirty = true
             v.wake(2)

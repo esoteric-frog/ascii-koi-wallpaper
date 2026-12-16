@@ -631,7 +631,11 @@ public final class Pond {
         }
     }
 
-    public func loadRoster(custom: [FishSpec], backgroundCount: Int, care: [UUID: FishCareState]) {
+    public static func backgroundSpec(for slot: Int) -> FishSpec {
+        backgroundCreatureSpec(for: slot) ?? Fish(slot).spec
+    }
+
+    public func loadRoster(custom: [FishSpec], backgroundSlots: [Int], care: [UUID: FishCareState]) {
         rosterLoaded = true
         lastClockByFish.removeAll()
         let activeVisitors = fish.filter(\.isRareVisitor)
@@ -646,7 +650,7 @@ public final class Pond {
             next.append(f)
             idx += 1
         }
-        for i in 0..<max(0, backgroundCount) {
+        for i in backgroundSlots where i >= 0 {
             let f: Fish
             if let bgSpec = Pond.backgroundCreatureSpec(for: i) {
                 f = Fish(spec: bgSpec, index: i, care: nil, isRareVisitor: false)
@@ -679,7 +683,7 @@ public final class Pond {
             f.seen = 1
             return
         }
-        loadRoster(custom: [spec], backgroundCount: 0, care: [:])
+        loadRoster(custom: [spec], backgroundSlots: [], care: [:])
         if let f = fish.first {
             f.a = 0
             f.depth = 0.88
