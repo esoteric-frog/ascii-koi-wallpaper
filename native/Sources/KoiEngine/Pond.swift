@@ -42,6 +42,20 @@ public struct FishSnapshot: Equatable, Sendable {
     public let species: Species
 }
 
+public struct Departure: Sendable {
+    public var spec: FishSpec
+    public var care: FishCareState?
+    public var isCustom: Bool
+    public var movingRight: Bool
+    public var ny: Double
+    public var angle: Double
+
+    public init(spec: FishSpec, care: FishCareState?, isCustom: Bool, movingRight: Bool, ny: Double, angle: Double) {
+        self.spec = spec; self.care = care; self.isCustom = isCustom
+        self.movingRight = movingRight; self.ny = ny; self.angle = angle
+    }
+}
+
 public final class Fish {
     public let id: UUID
     public var spec: FishSpec
@@ -51,6 +65,7 @@ public final class Fish {
     var visitorDir = 1.0
     var lastSparkle = -1.0
     var nextHop = 0.0
+    var departed = false
     var fatness: Double { care?.fatness ?? 0.0 }
 
     var variety: String, colour: String
@@ -286,7 +301,7 @@ public final class Pond {
                 bgIdx += 1
             }
             let subs = f.spec.swimSpeed > 2 ? Int((f.spec.swimSpeed / 2).rounded(.up)) : 1
-            for _ in 0..<subs {
+            for _ in 0..<subs where !f.departed {
                 stepFish(f, dt / Double(subs), want: want, menu: menu, expired: &expiredVisitors)
             }
         }
@@ -420,6 +435,9 @@ public final class Pond {
                 bubbles.append(Bubble(x: headX(f) + Double(f.nodes[6]) * k, y: headY(f) + Double(f.nodes[7]) * k, born: t))
             }
         } else {
+            let gone = (f.L0 * k) / zw
+            if f.nx > 1 + gone, depart(f, movingRight: true) { expiredVisitors.append(f.id); return }
+            if f.nx < -gone, depart(f, movingRight: false) { expiredVisitors.append(f.id); return }
             if f.nx > 1 + m { f.nx = -m }
             if f.nx < -m { f.nx = 1 + m }
         }
@@ -629,6 +647,32 @@ public final class Pond {
         default:
             return nil
         }
+    }
+
+    /// Asked when a fish's tail leaves the left or right edge. Return true when another screen takes it.
+    public var onDepart: ((Departure) -> Bool)?
+
+    private func depart(_ f: Fish, movingRight: Bool) -> Bool {
+        guard let onDepart, onDepart(Departure(spec: f.spec, care: f.care, isCustom: f.isCustom, movingRight: movingRight, ny: f.ny, angle: f.a)) else { return false }
+        f.departed = true
+        return true
+    }
+
+    /// Places a fish that swam in from a neighbouring screen, head on the entry edge.
+    public func arrive(_ d: Departure) {
+        guard !fish.contains(where: { $0.id == d.spec.id }) else { return }
+        let f = Fish(spec: d.spec, index: fish.count, care: d.care)
+        f.isCustom = d.isCustom
+        f.seen = 1
+        f.a = d.angle
+        f.nx = d.movingRight ? 0 : 1
+        f.ny = clamp(d.ny, 0.04, 0.96)
+        for j in 0..<N {
+            f.nodes[j * 2] = Float(-jcos(f.a) * f.seg * Double(j))
+            f.nodes[j * 2 + 1] = Float(-jsin(f.a) * f.seg * Double(j))
+        }
+        if let c = d.care { lastClockByFish[f.id] = c.lastFedAt }
+        fish.append(f)
     }
 
     public static func backgroundSpec(for slot: Int) -> FishSpec {

@@ -204,6 +204,7 @@ final class App: NSObject, NSApplicationDelegate {
             v.nameDisplayMode = currentMode
             v.covered = true // the watcher shows it once it knows the desktop is visible
             wirePondCallbacks(v)
+            v.pond.onDepart = { [weak self] d in self?.handOff(d, from: s) ?? false }
             w.contentView = v
             if ProcessInfo.processInfo.environment["KOI_FPS"] != nil { v.onFrame = { [weak self] in self?.count(s) } }
             return (s, w, v)
@@ -315,6 +316,25 @@ final class App: NSObject, NSApplicationDelegate {
             self.syncRosters()
             self.refreshStudio()
         }
+    }
+
+    /// Moves a fish to the screen that touches the edge it swam out of, if that screen shows the pond.
+    private func handOff(_ d: Departure, from screen: NSScreen) -> Bool {
+        let src = screen.frame
+        let globalY = src.maxY - d.ny * src.height
+        let edgeX = d.movingRight ? src.maxX : src.minX
+        guard let (dst, _, view) = windows.first(where: { s, _, v in
+            s != screen && !v.covered
+                && abs((d.movingRight ? s.frame.minX : s.frame.maxX) - edgeX) < 2
+                && globalY >= s.frame.minY && globalY <= s.frame.maxY
+        }) else { return false }
+        var moved = d
+        moved.ny = (dst.frame.maxY - globalY) / dst.frame.height
+        view.pond.arrive(moved)
+        view.dirty = true
+        view.wake(2)
+        log("fish \(d.spec.name ?? d.spec.species.rawValue) swam from \(screen.localizedName) to \(dst.localizedName)")
+        return true
     }
 
     private func syncRosters() {

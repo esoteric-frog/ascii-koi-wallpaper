@@ -80,6 +80,39 @@ func registerFishTop() {
         expect(loaded.tankedBackgroundSlots.isEmpty, "old file has no tanked slots")
     }
 
+    check("pond-fish-crosses-to-neighbor-screen") {
+        let spec = FishSpec(id: UUID(uuidString: "00000000-0000-0000-0000-0000000000c5")!, name: "Rover", swimSpeed: 1.6)
+        let left = Pond(width: 1200, height: 800, dpr: 1, water: .pond)
+        let right = Pond(width: 1600, height: 900, dpr: 1, water: .pond)
+        left.loadRoster(custom: [], backgroundSlots: [], care: [:])
+        right.loadRoster(custom: [], backgroundSlots: [], care: [:])
+        var handed: Departure?
+        left.onDepart = { d in
+            guard d.movingRight else { return false }
+            handed = d
+            right.arrive(d)
+            return true
+        }
+        left.arrive(Departure(spec: spec, care: nil, isCustom: true, movingRight: true, ny: 0.5, angle: 0))
+        expect(left.fishSnapshots().first.map { $0.headX < 5 } == true, "arrival puts the head on the entry edge")
+        for _ in 0..<(120 * 30) where handed == nil { left.advance(1.0 / 30) }
+        expect(handed?.spec.id == spec.id, "fish left the left screen through its right edge")
+        expect(left.fishSnapshots().isEmpty, "fish is gone from the left screen")
+        expect(right.fishSnapshots().map(\.id) == [spec.id], "fish now swims on the right screen")
+        expect(right.fishSnapshots().first.map { $0.headX < 5 } == true, "fish enters at the right screen's left edge")
+    }
+
+    check("pond-fish-wraps-when-no-neighbor-takes-it") {
+        let spec = FishSpec(id: UUID(uuidString: "00000000-0000-0000-0000-0000000000c6")!, name: "Homebody", swimSpeed: 1.6)
+        let pond = Pond(width: 1200, height: 800, dpr: 1, water: .pond)
+        pond.loadRoster(custom: [spec], backgroundSlots: [], care: [:])
+        var asked = 0
+        pond.onDepart = { _ in asked += 1; return false }
+        for _ in 0..<(120 * 30) { pond.advance(1.0 / 30) }
+        expect(asked > 0, "the pond asked for a neighbour")
+        expect(pond.fishSnapshots().map(\.id) == [spec.id], "refused fish stays and wraps")
+    }
+
     check("pond-fast-fish-stays-on-screen") {
         for speed in [9.0, 18.0] {
             let pond = Pond(width: 1600, height: 1000, dpr: 1, water: .pond)
