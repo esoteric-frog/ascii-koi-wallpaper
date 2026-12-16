@@ -27,6 +27,9 @@ public final class PondStore {
             let data = try Data(contentsOf: url)
             var decoded = try JSONDecoder().decode(SavedPondState.self, from: data)
             decoded.sanitizeRareUniqueness()
+            for i in decoded.customFish.indices {
+                decoded.customFish[i].swimSpeed = clamp(decoded.customFish[i].swimSpeed, FishSpec.speedRange.lowerBound, FishSpec.speedRange.upperBound)
+            }
             decoded.backgroundFishCount = max(0, min(20, decoded.backgroundFishCount))
             decoded.activeSecondsSinceRare = max(0, decoded.activeSecondsSinceRare)
             decoded.nextRareTargetSeconds = max(5, decoded.nextRareTargetSeconds)

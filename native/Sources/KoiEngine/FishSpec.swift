@@ -614,7 +614,7 @@ public struct FishSpec: Codable, Equatable, Identifiable, Sendable {
         self.widthScale = clamp(widthScale, 0.55, 1.75)
         self.tailFlare = clamp(tailFlare, 0.60, 1.95)
         self.hasBarbels = hasBarbels
-        self.swimSpeed = clamp(swimSpeed, 0.45, 2.0)
+        self.swimSpeed = clamp(swimSpeed, FishSpec.speedRange.lowerBound, FishSpec.speedRange.upperBound)
         self.palettePreset = palettePreset
         self.baseColor = baseColor
         self.accentColor = accentColor
@@ -625,6 +625,8 @@ public struct FishSpec: Codable, Equatable, Identifiable, Sendable {
         self.translucent = translucent
         self.inPond = inPond
     }
+
+    public static let speedRange = 0.45...18.0
 
     public static func defaultKoi(name: String? = nil, seed: Double = 13) -> FishSpec {
         FishSpec(

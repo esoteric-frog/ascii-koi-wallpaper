@@ -346,9 +346,12 @@ private struct DesignerTabView: View {
                         )
                         sliderRow(
                             "Swim Speed",
-                            value: $model.draft.swimSpeed,
-                            range: 0.5...1.8,
-                            formatted: String(format: "%.2fx", model.draft.swimSpeed)
+                            value: Binding(
+                                get: { log(model.draft.swimSpeed / 0.5) / log(36) },
+                                set: { model.draft.swimSpeed = 0.5 * pow(36, $0) }
+                            ),
+                            range: 0...1,
+                            formatted: String(format: "%.1fx", model.draft.swimSpeed)
                         )
 
                         HStack(spacing: 16) {
