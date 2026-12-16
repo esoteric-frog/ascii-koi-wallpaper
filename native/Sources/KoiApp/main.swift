@@ -305,6 +305,7 @@ final class App: NSObject, NSApplicationDelegate {
         }
         studio.model.onTankBackground = { [weak self] slot in
             guard let self else { return }
+            self.syncCareFromPonds()
             self.pondState.tankBackground(slot: slot)
             self.store.save(self.pondState)
             self.syncRosters()
@@ -312,6 +313,7 @@ final class App: NSObject, NSApplicationDelegate {
         }
         studio.model.onClearLilyPads = { [weak self] in
             guard let self else { return }
+            self.syncCareFromPonds()
             self.pondState.clearLilyPads()
             self.store.save(self.pondState)
             self.syncRosters()

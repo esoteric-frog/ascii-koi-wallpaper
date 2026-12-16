@@ -80,6 +80,54 @@ func registerFishTop() {
         expect(loaded.tankedBackgroundSlots.isEmpty, "old file has no tanked slots")
     }
 
+    check("crossing-or-reloading-does-not-double-hunger") {
+        let start = 1_000_000.0, sixHours = 6.0 * 3600
+        let named = FishSpec(id: UUID(uuidString: "00000000-0000-0000-0000-0000000000d1")!, name: "Mochi")
+        let care = [named.id: FishCareState(lastFedAt: start, hunger: 0, fatness: 0)]
+        let a = Pond(width: 1200, height: 800, dpr: 1, water: .pond)
+        a.loadRoster(custom: [named], backgroundSlots: [], care: care)
+        a.applyWallClock(now: start + sixHours)
+        let h0 = a.careByFishId()[named.id]?.hunger ?? -1
+        a.loadRoster(custom: [named], backgroundSlots: [], care: a.careByFishId())
+        a.applyWallClock(now: start + sixHours + 1)
+        let hReload = a.careByFishId()[named.id]?.hunger ?? -1
+        expect(abs(hReload - h0) < 0.01, "reload keeps hunger \(h0), got \(hReload)")
+        let b = Pond(width: 1200, height: 800, dpr: 1, water: .pond)
+        b.loadRoster(custom: [], backgroundSlots: [], care: [:])
+        b.applyWallClock(now: start + sixHours + 1)
+        b.arrive(Departure(spec: named, care: a.careByFishId()[named.id], isCustom: true, movingRight: true, ny: 0.5, angle: 0))
+        b.applyWallClock(now: start + sixHours + 2)
+        let hCross = b.careByFishId()[named.id]?.hunger ?? -1
+        expect(abs(hCross - h0) < 0.01, "crossing keeps hunger \(h0), got \(hCross)")
+    }
+
+    check("wild-fish-stay-on-their-screen") {
+        let pond = Pond(width: 1200, height: 800, dpr: 1, water: .pond)
+        pond.loadRoster(custom: [], backgroundSlots: [0, 1, 2, 3], care: [:])
+        var asked = 0
+        pond.onDepart = { _ in asked += 1; return true }
+        for _ in 0..<(120 * 30) { pond.advance(1.0 / 30) }
+        expect(asked == 0, "wild fish asked to leave \(asked) times")
+        expect(pond.fishSnapshots().count == 4, "all 4 wild fish still here")
+        expect(Pond.backgroundSpec(for: 2).id == Pond.backgroundSpec(for: 2).id, "a wild slot has a stable id")
+    }
+
+    check("fish-only-departs-the-way-it-swims") {
+        let spec = FishSpec(id: UUID(uuidString: "00000000-0000-0000-0000-0000000000c7")!, name: "Lefty", swimSpeed: 1.6)
+        let pond = Pond(width: 1200, height: 800, dpr: 1, water: .pond)
+        pond.loadRoster(custom: [], backgroundSlots: [], care: [:])
+        var wrong = 0, asked = 0
+        pond.onDepart = { d in
+            asked += 1
+            if (jcos(d.angle) > 0) != d.movingRight { wrong += 1 }
+            return false
+        }
+        pond.arrive(Departure(spec: spec, care: nil, isCustom: true, movingRight: true, ny: 0.5, angle: 0))
+        for _ in 0..<(120 * 30) { pond.advance(1.0 / 30) }
+        expect(asked > 0, "the pond asked for a neighbour")
+        expect(wrong == 0, "asked \(wrong) times to leave against the swim direction")
+    }
+
     check("pond-fish-crosses-to-neighbor-screen") {
         let spec = FishSpec(id: UUID(uuidString: "00000000-0000-0000-0000-0000000000c5")!, name: "Rover", swimSpeed: 1.6)
         let left = Pond(width: 1200, height: 800, dpr: 1, water: .pond)

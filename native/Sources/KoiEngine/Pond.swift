@@ -304,8 +304,8 @@ public final class Pond {
                 bgIdx += 1
             }
             let subs = f.spec.swimSpeed > 2 ? Int((f.spec.swimSpeed / 2).rounded(.up)) : 1
-            for _ in 0..<subs where !f.departed {
-                stepFish(f, dt / Double(subs), want: want, menu: menu, expired: &expiredVisitors)
+            for s in 0..<subs where !f.departed {
+                stepFish(f, dt / Double(subs), firstSub: s == 0, want: want, menu: menu, expired: &expiredVisitors)
             }
         }
         if !expiredVisitors.isEmpty {
@@ -324,7 +324,7 @@ public final class Pond {
         swap(&wake, &wakeTmp)
     }
 
-    private func stepFish(_ f: Fish, _ dt: Double, want: Double, menu: [Pellet], expired expiredVisitors: inout [UUID]) {
+    private func stepFish(_ f: Fish, _ dt: Double, firstSub: Bool, want: Double, menu: [Pellet], expired expiredVisitors: inout [UUID]) {
         let zw = max(1, vw), zh = max(1, vh), k = K
         let maxTilt = 1.0, yLo = 0.14, yHi = 1 - yLo
         f.seen = clamp(f.seen + sign(want - f.seen) * dt * 2, min(f.seen, want), max(f.seen, want))
@@ -357,13 +357,14 @@ public final class Pond {
         f.turn = lerp(f.turn, turn, min(1, dt * 2))
         let hx = headX(f), hy = headY(f)
         var hurry = 1.0
+        let carried = firstSub ? nil : f.meal.flatMap { $0.eaten < 0 ? $0 : nil }
         f.meal = nil
         if f.flee > 0.02 {
             let d = atan2(jsin(f.fleeA - f.a), jcos(f.fleeA - f.a))
             f.turn = lerp(f.turn, clamp(d * 5, -4, 4), min(1, dt * 8 * f.flee))
             hurry = 1 + 2.6 * f.flee
             f.flee *= exp(-1.3 * dt)
-        } else if !f.isRareVisitor, !menu.isEmpty, let p = { f.meal = mealFor(f, menu, hx, hy); return f.meal }() {
+        } else if !f.isRareVisitor, !menu.isEmpty, let p = { f.meal = firstSub ? mealFor(f, menu, hx, hy) : carried; return f.meal }() {
             let dist = hypot(p.x - hx, p.y - hy)
             let d = atan2(jsin(atan2(p.y - hy, p.x - hx) - f.a), jcos(atan2(p.y - hy, p.x - hx) - f.a))
             f.turn = lerp(f.turn, clamp(d * 3.6, -3.4, 3.4), min(1, dt * 7))
@@ -439,8 +440,9 @@ public final class Pond {
             }
         } else {
             let gone = (f.L0 * k) / zw
-            if f.nx > 1 + gone, depart(f, movingRight: true) { expiredVisitors.append(f.id); return }
-            if f.nx < -gone, depart(f, movingRight: false) { expiredVisitors.append(f.id); return }
+            let heading = jcos(f.a)
+            if f.nx > 1 + gone, heading > 0, depart(f, movingRight: true) { expiredVisitors.append(f.id); return }
+            if f.nx < -gone, heading < 0, depart(f, movingRight: false) { expiredVisitors.append(f.id); return }
             if f.nx > 1 + m { f.nx = -m }
             if f.nx < -m { f.nx = 1 + m }
         }
@@ -657,7 +659,7 @@ public final class Pond {
     public var onDepart: ((Departure) -> Bool)?
 
     private func depart(_ f: Fish, movingRight: Bool) -> Bool {
-        guard !f.isPadFrog, let onDepart, onDepart(Departure(spec: f.spec, care: f.care, isCustom: f.isCustom, movingRight: movingRight, ny: f.ny, angle: f.a)) else { return false }
+        guard f.isCustom, !f.isPadFrog, let onDepart, onDepart(Departure(spec: f.spec, care: f.care, isCustom: f.isCustom, movingRight: movingRight, ny: f.ny, angle: f.a)) else { return false }
         f.departed = true
         return true
     }
@@ -675,12 +677,14 @@ public final class Pond {
             f.nodes[j * 2] = Float(-jcos(f.a) * f.seg * Double(j))
             f.nodes[j * 2 + 1] = Float(-jsin(f.a) * f.seg * Double(j))
         }
-        if let c = d.care { lastClockByFish[f.id] = c.lastFedAt }
+        if let c = d.care { lastClockByFish[f.id] = currentWallNow ?? c.lastFedAt }
         fish.append(f)
     }
 
     public static func backgroundSpec(for slot: Int) -> FishSpec {
-        backgroundCreatureSpec(for: slot) ?? Fish(slot).spec
+        var spec = backgroundCreatureSpec(for: slot) ?? Fish(slot).spec
+        spec.id = UUID(uuid: (0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xB6, UInt8(clamping: slot)))
+        return spec
     }
 
     public func loadRoster(custom: [FishSpec], backgroundSlots: [Int], care: [UUID: FishCareState]) {
@@ -694,7 +698,7 @@ public final class Pond {
             let f = Fish(spec: spec, index: idx, care: c, isRareVisitor: false)
             f.isCustom = true
             f.seen = 1
-            if let c { lastClockByFish[f.id] = c.lastFedAt }
+            if let c { lastClockByFish[f.id] = currentWallNow ?? c.lastFedAt }
             next.append(f)
             idx += 1
         }
