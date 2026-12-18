@@ -56,8 +56,8 @@ func registerLilyPads() {
         let pond = Pond(width: 1600, height: 1000, dpr: 1, water: .pond)
         pond.loadRoster(custom: [], backgroundSlots: [], care: [:])
         let pads = [
-            LilyPadSpec(id: UUID(uuidString: "00000000-0000-0000-0000-0000000000a1")!, x: 0.25, y: 0.4, size: 3.4, screen: 0),
-            LilyPadSpec(id: UUID(uuidString: "00000000-0000-0000-0000-0000000000a2")!, x: 0.7, y: 0.6, size: 3.4, screen: 0),
+            LilyPadSpec(id: UUID(uuidString: "00000000-0000-0000-0000-0000000000a1")!, x: 0.3, y: 0.4, size: 5, screen: 0),
+            LilyPadSpec(id: UUID(uuidString: "00000000-0000-0000-0000-0000000000a2")!, x: 0.6, y: 0.6, size: 5, screen: 0),
         ]
         let frog = FrogSpec(id: UUID(uuidString: "00000000-0000-0000-0000-0000000000f1")!, padId: pads[0].id)
         pond.setLilyPads(pads, frogs: [frog])
@@ -65,11 +65,11 @@ func registerLilyPads() {
         var sittingOffPad = 0, climbedBack = false, wasSwimming = false
         for _ in 0..<(240 * 30) {
             pond.advance(1.0 / 30)
-            guard let s = pond.frogSnapshots().first else { expect(false, "frog vanished"); return }
+            guard let s = pond.frogSnapshots().first(where: { $0.id == frog.id }) else { expect(false, "frog vanished"); return }
             seen.insert(s.state)
-            if s.state == .sitting {
-                padsVisited.insert(s.padId)
-                if let c = pond.padCenter(s.padId), hypot(c.x - s.x, c.y - s.y) > 0.5 { sittingOffPad += 1 }
+            if s.state == .sitting, let pad = s.padId {
+                padsVisited.insert(pad)
+                if let c = pond.padCenter(pad), let r = pond.padRadiusPx(pad), hypot(c.x - s.x, c.y - s.y) > r { sittingOffPad += 1 }
                 if wasSwimming { climbedBack = true }
             }
             if s.state == .swimming, pond.fishSnapshots().contains(where: { $0.id == frog.id && $0.species == .frog }) { swimHeads += 1 }
@@ -77,9 +77,31 @@ func registerLilyPads() {
         }
         expect(seen == [.sitting, .hopping, .swimming], "frog sits, hops and swims, saw \(seen)")
         expect(padsVisited.count == 2, "frog sat on both pads")
-        expect(sittingOffPad == 0, "a sitting frog is always on its pad centre")
+        expect(sittingOffPad == 0, "a sitting frog is always on its pad")
         expect(swimHeads > 0, "a swimming frog swims as a frog in the pond")
         expect(climbedBack, "frog climbs back onto a pad after a swim")
+    }
+
+    check("wild-frog-climbs-on-and-off-pads") {
+        let pond = Pond(width: 1600, height: 1000, dpr: 1, water: .pond)
+        pond.loadRoster(custom: [], backgroundSlots: [11], care: [:])
+        var pads: [LilyPadSpec] = []
+        for (i, x) in [0.15, 0.35, 0.55, 0.75].enumerated() {
+            for (j, y) in [0.3, 0.6].enumerated() {
+                pads.append(LilyPadSpec(id: UUID(uuidString: "00000000-0000-0000-0000-0000000001\(i)\(j)")!, x: x, y: y, size: 6, screen: 0))
+            }
+        }
+        pond.setLilyPads(pads, frogs: [])
+        guard pond.frogSnapshots().count == 1 else { expect(false, "slot 11 is the wild frog"); return }
+        var climbed = false, leftAgain = false
+        for _ in 0..<(600 * 30) where !leftAgain {
+            pond.advance(1.0 / 30)
+            let s = pond.frogSnapshots()[0]
+            if s.state != .swimming { climbed = true } else if climbed { leftAgain = true }
+        }
+        expect(climbed, "the wild frog climbed onto a pad")
+        expect(leftAgain, "the wild frog dove back into the water")
+        expect(!pond.frogSnapshots()[0].isPadFrog, "it is still the wild frog")
     }
 
     check("pads-draw-over-the-pond") {
@@ -88,21 +110,33 @@ func registerLilyPads() {
         let before = pond.render(dim: nil).count
         pond.setLilyPads([LilyPadSpec(x: 0.5, y: 0.5, size: 3, screen: 0)], frogs: [])
         let ops = pond.render(dim: nil)
-        let padGlyphs = ops.filter { if case let .text(g, _, _, _, _, _) = $0 { return g == "%" || g == "#" || g == "o" || g == "+" }; return false }
-        expect(ops.count > before && padGlyphs.count > 10, "a pad adds leaf glyphs, got \(padGlyphs.count)")
+        let tiles = ops.filter { if case .rect = $0 { return true }; return false }.count
+        let leafTiles = ops.filter { if case let .rect(_, _, _, _, _, rgb) = $0 { return (rgb >> 8) & 255 > (rgb >> 16) & 255 + 30 }; return false }.count
+        expect(leafTiles > 20, "a pad adds lit green tiles, got \(leafTiles) of \(tiles)")
     }
 
     check("pads-shot") {
         guard let dir = ProcessInfo.processInfo.environment["KOI_SHOT"], let r = Renderer() else { return }
-        for water in ["pond", "black", "light"] {
-            let pond = Pond(width: 1200, height: 700, dpr: 2, water: Water.named(water))
-            pond.loadRoster(custom: [], backgroundSlots: [0, 1, 2, 3, 4, 5], care: [:])
-            let pads = [LilyPadSpec(x: 0.3, y: 0.4, size: 5.5, screen: 0), LilyPadSpec(x: 0.62, y: 0.58, size: 4.6, screen: 0), LilyPadSpec(x: 0.8, y: 0.3, size: 6.2, screen: 0)]
-            pond.setLilyPads(pads, frogs: pads.map { FrogSpec(padId: $0.id) })
-            for _ in 0..<(9 * 60) { pond.advance(1.0 / 60) }
-            let tex = r.makeTarget(width: 2400, height: 1400)
+        func shoot(_ name: String, water: String, pad: PadStyle, frog: FrogStyle) {
+            let pond = Pond(width: 900, height: 560, dpr: 2, water: Water.named(water))
+            pond.loadRoster(custom: [], backgroundSlots: [0, 3, 11], care: [:])
+            pond.padStyle = pad
+            pond.frogStyle = frog
+            let pads = [
+                LilyPadSpec(id: UUID(uuidString: "00000000-0000-0000-0000-00000000b001")!, x: 0.3, y: 0.42, size: 6.2, screen: 0),
+                LilyPadSpec(id: UUID(uuidString: "00000000-0000-0000-0000-00000000b002")!, x: 0.68, y: 0.6, size: 5.0, screen: 0),
+                LilyPadSpec(id: UUID(uuidString: "00000000-0000-0000-0000-00000000b004")!, x: 0.82, y: 0.25, size: 4.6, screen: 0),
+            ]
+            pond.setLilyPads(pads, frogs: [FrogSpec(id: UUID(uuidString: "00000000-0000-0000-0000-00000000f001")!, padId: pads[0].id),
+                                           FrogSpec(id: UUID(uuidString: "00000000-0000-0000-0000-00000000f002")!, padId: pads[1].id)])
+            for _ in 0..<(3 * 60) { pond.advance(1.0 / 60) }
+            let tex = r.makeTarget(width: 1800, height: 1120)
             r.draw(pond.render(dim: nil), scale: 2, into: tex).waitUntilCompleted()
-            savePNG(r.read(tex), 2400, 1400, URL(fileURLWithPath: dir).appendingPathComponent("pads-\(water).png"))
+            savePNG(r.read(tex), 1800, 1120, URL(fileURLWithPath: dir).appendingPathComponent("\(name)-\(water).png"))
+        }
+        for water in ["pond", "black", "light"] {
+            for pad in PadStyle.allCases { shoot("pad-\(pad.rawValue)", water: water, pad: pad, frog: .small) }
+            for frog in FrogStyle.allCases { shoot("frog-\(frog.rawValue)", water: water, pad: .lit, frog: frog) }
         }
     }
 }

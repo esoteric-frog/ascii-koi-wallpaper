@@ -25,27 +25,23 @@ public struct FrogSpec: Codable, Equatable, Identifiable, Sendable {
 
 public enum FrogState: String, Sendable { case sitting, hopping, swimming }
 
+public enum PadStyle: String, CaseIterable, Sendable { case lit, glyphs, bloom, ripple }
+public enum FrogStyle: String, CaseIterable, Sendable { case small, large, bright }
+
 public struct FrogSnapshot: Equatable, Sendable {
     public let id: UUID
     public let state: FrogState
-    public let padId: UUID
+    public let padId: UUID?
+    public let isPadFrog: Bool
     public let x: Double
     public let y: Double
 }
 
-final class PadFrog {
-    let id: UUID
+struct Perch {
     var padId: UUID
-    var state = FrogState.sitting
-    var toPad: UUID?
-    var t0 = 0.0, nextAt = 0.0, swimUntil = 0.0
-    let seed: Double
-
-    init(id: UUID, padId: UUID) {
-        self.id = id
-        self.padId = padId
-        seed = stableSeed(id)
-    }
+    var until: Double
+    var hopTo: UUID?
+    var hopStart = 0.0
 }
 
 let HOP_TIME = 0.9
@@ -84,77 +80,98 @@ extension SavedPondState {
 
 extension Pond {
     public func setLilyPads(_ newPads: [LilyPadSpec], frogs specs: [FrogSpec]) {
-        let swimming = Set(padFrogs.map(\.id))
-        fish.removeAll { swimming.contains($0.id) }
+        fish.removeAll(where: \.isPadFrog)
         pads = newPads
         let ids = Set(newPads.map(\.id))
-        padFrogs = specs.filter { ids.contains($0.padId) }.map { PadFrog(id: $0.id, padId: $0.padId) }
-        for fr in padFrogs { fr.nextAt = t + 2 + 4 * h2(fr.seed, 3) }
-    }
-
-    public func frogSnapshots() -> [FrogSnapshot] {
-        padFrogs.map { fr in
-            let p = frogPoint(fr)
-            return FrogSnapshot(id: fr.id, state: fr.state, padId: fr.padId, x: p.x, y: p.y)
+        for f in fish where f.perch.map({ !ids.contains($0.padId) }) == true { leavePad(f) }
+        for spec in specs where ids.contains(spec.padId) {
+            var look = FishSpec.preset(.frog, pattern: .calico, seed: stableSeed(spec.id))
+            look.id = spec.id
+            look.length = 74
+            look.palettePreset = nil
+            look.baseColor = FishRGB(122, 156, 98)
+            look.accentColor = FishRGB(82, 114, 68)
+            look.spotColor = FishRGB(38, 52, 32)
+            let f = Fish(spec: look, index: fish.count, care: nil)
+            f.isCustom = true
+            f.isPadFrog = true
+            f.seen = 1
+            f.depth = 0.9
+            if let pad = newPads.first(where: { $0.id == spec.padId }) { perch(f, on: pad, splash: false) }
+            fish.append(f)
         }
     }
 
-    public func frogHomes() -> [FrogSpec] { padFrogs.map { FrogSpec(id: $0.id, padId: $0.padId) } }
+    public func frogSnapshots() -> [FrogSnapshot] {
+        fish.filter { $0.spec.species == .frog }.map { f in
+            let p = frogPoint(f)
+            let state: FrogState = f.perch == nil ? .swimming : (f.perch?.hopTo != nil ? .hopping : .sitting)
+            return FrogSnapshot(id: f.id, state: state, padId: f.perch?.padId ?? f.lastPad, isPadFrog: f.isPadFrog, x: p.x, y: p.y)
+        }
+    }
+
+    public func frogHomes() -> [FrogSpec] {
+        fish.compactMap { f in
+            guard f.isPadFrog, let pad = f.perch?.padId ?? f.lastPad else { return nil }
+            return FrogSpec(id: f.id, padId: pad)
+        }
+    }
 
     public func padCenter(_ id: UUID) -> (x: Double, y: Double)? {
         pads.first(where: { $0.id == id }).map { ($0.x * vw, $0.y * vh) }
     }
 
+    public func padRadiusPx(_ id: UUID) -> Double? { pads.first(where: { $0.id == id }).map(padRadius) }
+
     func padRadius(_ p: LilyPadSpec) -> Double { p.size * cw }
 
-    func frogPoint(_ fr: PadFrog) -> (x: Double, y: Double, lift: Double) {
-        let home = padCenter(fr.padId) ?? (vw / 2, vh / 2)
-        switch fr.state {
-        case .sitting:
-            return (home.x, home.y, 0)
-        case .hopping:
-            let to = fr.toPad.flatMap(padCenter) ?? home
-            let u = clamp((t - fr.t0) / HOP_TIME, 0, 1)
-            return (lerp(home.x, to.x, u), lerp(home.y, to.y, u), jsin(u * Double.pi))
-        case .swimming:
-            if let f = fish.first(where: { $0.id == fr.id }) { return (headX(f), headY(f), 0) }
-            return (home.x, home.y, 0)
-        }
+    func sitPoint(_ f: Fish, on padId: UUID) -> (x: Double, y: Double) {
+        guard let pad = pads.first(where: { $0.id == padId }) else { return (headX(f), headY(f)) }
+        let r = padRadius(pad)
+        return (pad.x * vw + (h2(f.seed, 7) - 0.5) * r * 0.7, pad.y * vh + (h2(f.seed, 8) - 0.5) * r * 0.45)
     }
 
-    func stepFrogs() {
-        guard !padFrogs.isEmpty else { return }
-        for fr in padFrogs {
-            switch fr.state {
-            case .sitting:
-                guard t >= fr.nextAt else { continue }
-                let others = pads.filter { $0.id != fr.padId }
-                if !others.isEmpty, h2(fr.seed, jsRound(t * 10)) < 0.6 {
-                    fr.toPad = others[Int(h2(fr.seed, jsRound(t * 7)) * Double(others.count)) % others.count].id
-                    fr.state = .hopping
-                    fr.t0 = t
-                } else {
-                    dive(fr)
-                }
-            case .hopping:
-                guard t - fr.t0 >= HOP_TIME, let to = fr.toPad else { continue }
-                fr.padId = to
-                fr.toPad = nil
-                fr.state = .sitting
-                fr.nextAt = t + 3 + 5 * h2(fr.seed, jsRound(t * 3))
-                splash(at: padCenter(to), small: true)
-            case .swimming:
-                guard let f = fish.first(where: { $0.id == fr.id }), let pad = nearestPad(headX(f), headY(f)) else {
-                    climb(fr, onto: fr.padId)
+    func frogPoint(_ f: Fish) -> (x: Double, y: Double, lift: Double) {
+        guard let p = f.perch else { return (headX(f), headY(f), 0) }
+        let home = sitPoint(f, on: p.padId)
+        guard let to = p.hopTo else { return (home.x, home.y, 0) }
+        let dest = sitPoint(f, on: to)
+        let u = clamp((t - p.hopStart) / HOP_TIME, 0, 1)
+        return (lerp(home.x, dest.x, u), lerp(home.y, dest.y, u), jsin(u * Double.pi))
+    }
+
+    /// Frogs in the water climb onto pads they pass; frogs on pads hop to another pad or dive back in.
+    func stepPerches() {
+        guard !pads.isEmpty || fish.contains(where: { $0.perch != nil }) else { return }
+        for f in fish where f.spec.species == .frog {
+            if var p = f.perch {
+                guard pads.contains(where: { $0.id == p.padId }) else { leavePad(f); continue }
+                if let to = p.hopTo {
+                    guard t - p.hopStart >= HOP_TIME, let pad = pads.first(where: { $0.id == to }) else { continue }
+                    perch(f, on: pad, splash: true)
                     continue
                 }
-                guard t > fr.swimUntil else { continue }
-                let c = (pad.x * vw, pad.y * vh)
-                if hypot(c.0 - headX(f), c.1 - headY(f)) < max(padRadius(pad), 30 * K) || t > fr.swimUntil + 20 {
-                    climb(fr, onto: pad.id)
+                guard t >= p.until else { continue }
+                let here = padCenter(p.padId)!
+                let reach = 0.45 * max(vw, vh)
+                let others = pads.filter { $0.id != p.padId && hypot($0.x * vw - here.x, $0.y * vh - here.y) < reach }
+                if !others.isEmpty, h2(f.seed, jsRound(t * 10)) < 0.5 {
+                    p.hopTo = others[Int(h2(f.seed, jsRound(t * 7)) * Double(others.count)) % others.count].id
+                    p.hopStart = t
+                    f.perch = p
                 } else {
-                    f.seekX = c.0; f.seekY = c.1; f.seekFrom = t; f.seekUntil = t + 1
+                    leavePad(f)
                 }
+                continue
+            }
+            guard t > f.perchCooldown, let pad = nearestPad(headX(f), headY(f)) else { continue }
+            let c = (x: pad.x * vw, y: pad.y * vh), r = padRadius(pad)
+            let d = hypot(c.x - headX(f), c.y - headY(f))
+            let homesick = f.isPadFrog && t > f.swimUntil
+            if d < r * 0.8 || (f.isPadFrog && t > f.swimUntil + 25) {
+                perch(f, on: pad, splash: true)
+            } else if homesick || (d < r * 3 && h2(f.seed, jsRound(t)) < 0.5) {
+                f.seekX = c.x; f.seekY = c.y; f.seekFrom = t; f.seekUntil = t + 1
             }
         }
     }
@@ -163,90 +180,189 @@ extension Pond {
         pads.min { hypot($0.x * vw - x, $0.y * vh - y) < hypot($1.x * vw - x, $1.y * vh - y) }
     }
 
-    private func dive(_ fr: PadFrog) {
-        guard let home = padCenter(fr.padId) else { return }
-        var spec = FishSpec.preset(.frog, pattern: .calico, seed: fr.seed)
-        spec.id = fr.id
-        spec.length = 74
-        let f = Fish(spec: spec, index: fish.count, care: nil)
-        f.isCustom = true
-        f.isPadFrog = true
-        f.seen = 1
-        f.depth = 0.9
-        f.a = h2(fr.seed, jsRound(t * 13)) * Double.pi * 2
-        f.nx = home.x / max(1, vw)
-        f.ny = home.y / max(1, vh)
+    private func perch(_ f: Fish, on pad: LilyPadSpec, splash doSplash: Bool) {
+        f.perch = Perch(padId: pad.id, until: t + 4 + 6 * h2(f.seed, jsRound(t * 3)))
+        f.lastPad = pad.id
+        f.seekUntil = 0
+        let s = sitPoint(f, on: pad.id)
+        f.nx = s.x / max(1, vw)
+        f.ny = s.y / max(1, vh)
+        if doSplash { splash(at: (pad.x * vw, pad.y * vh), small: true) }
+    }
+
+    private func leavePad(_ f: Fish) {
+        let from: (x: Double, y: Double) = f.perch.map { sitPoint(f, on: $0.padId) } ?? (headX(f), headY(f))
+        f.perch = nil
+        f.a = h2(f.seed, jsRound(t * 13)) * Double.pi * 2
+        f.nx = from.x / max(1, vw)
+        f.ny = from.y / max(1, vh)
         for j in 0..<N {
             f.nodes[j * 2] = Float(-jcos(f.a) * f.seg * Double(j))
             f.nodes[j * 2 + 1] = Float(-jsin(f.a) * f.seg * Double(j))
         }
-        fish.append(f)
-        fr.state = .swimming
-        fr.swimUntil = t + 5 + 6 * h2(fr.seed, jsRound(t * 5))
-        splash(at: home, small: false)
+        f.kick = max(f.kick, 1.4)
+        f.perchCooldown = t + 6 + 8 * h2(f.seed, jsRound(t * 5))
+        f.swimUntil = t + 5 + 6 * h2(f.seed, jsRound(t * 11))
+        splash(at: from, small: false)
     }
 
-    private func climb(_ fr: PadFrog, onto padId: UUID) {
-        fish.removeAll { $0.id == fr.id }
-        fr.padId = pads.contains(where: { $0.id == padId }) ? padId : (pads.first?.id ?? padId)
-        fr.state = .sitting
-        fr.nextAt = t + 3 + 5 * h2(fr.seed, jsRound(t * 3))
-        splash(at: padCenter(fr.padId), small: true)
-    }
-
-    private func splash(at p: (x: Double, y: Double)?, small: Bool) {
-        guard let p else { return }
+    private func splash(at p: (x: Double, y: Double), small: Bool) {
         rings.append(Ring(x: p.x, y: p.y, born: t, k: K * (small ? 0.6 : 0.9), small: true, tiny: false))
         stamp(p.x, p.y, 2, 0.5)
     }
 
-    /// Pads draw over the fish (fish swim under them); frogs draw on top of the pads.
+    // MARK: Drawing, in the koi's own cell style: lit tiles, ramp glyphs, caustic glints and an offset shadow.
+
+    private struct PadCell { let col: Int; let row: Int; let cover: Double; let d: Double; let ang: Double; let rx: Double; let ry: Double }
+
+    private func padCells(_ p: LilyPadSpec) -> [PadCell] {
+        let cx0 = p.x * vw, cy0 = p.y * vh, R = padRadius(p)
+        let notch = h2(stableSeed(p.id), 1) * Double.pi * 2 + (padStyle == .ripple ? t * 0.02 : 0)
+        func inside(_ x: Double, _ y: Double) -> Bool {
+            let dx = x - cx0, dy = y - cy0, d = hypot(dx, dy) / R
+            if d > 1 { return false }
+            let a = atan2(dy, dx)
+            return d < 0.15 || abs(atan2(jsin(a - notch), jcos(a - notch))) > 0.3
+        }
+        let c0 = max(0, Int(((cx0 - R) / cw).rounded(.down))), c1 = min(cols - 1, Int(((cx0 + R) / cw).rounded(.down)))
+        let r0 = max(0, Int(((cy0 - R) / ch).rounded(.down))), r1 = min(rows - 1, Int(((cy0 + R) / ch).rounded(.down)))
+        guard c0 <= c1, r0 <= r1 else { return [] }
+        var out: [PadCell] = []
+        for row in r0...r1 {
+            for col in c0...c1 {
+                let x = Double(col) * cw, y = Double(row) * ch
+                var hits = inside(x + cw / 2, y + ch / 2) ? 1 : 0
+                var q = 0
+                while q < SUB.count { if inside(x + SUB[q] * cw, y + SUB[q + 1] * ch) { hits += 1 }; q += 2 }
+                if hits == 0 { continue }
+                let dx = x + cw / 2 - cx0, dy = y + ch / 2 - cy0, d = hypot(dx, dy) / R
+                out.append(PadCell(col: col, row: row, cover: Double(hits) / 5, d: d, ang: atan2(dy, dx) - notch, rx: d > 0 ? dx / (d * R) : 0, ry: d > 0 ? dy / (d * R) : 0))
+            }
+        }
+        return out
+    }
+
     func drawPads(_ cx: inout Canvas) {
         guard !pads.isEmpty else { return }
         let dpr = self.dpr
         @inline(__always) func snap(_ v: Double) -> Double { jsRound(v * dpr) / dpr }
-        let leaf: UInt32 = P.dark ? 0x4C8E56 : 0x3A7438
-        let vein: UInt32 = P.dark ? 0x2E6238 : 0x25502A
-        let under: UInt32 = P.dark ? 0x173A22 : 0x7DB070
+        let gap = cw * 0.05
+        func tile(_ col: Int, _ row: Int, _ rgb: RGB, _ a: Double) {
+            let x = Double(col) * cw, y = Double(row) * ch, x0 = snap(x + gap), y0 = snap(y + gap)
+            cx.fill = pack(rgb); cx.setAlpha(a)
+            cx.rect(x0, y0, snap(x + cw - gap) - x0, snap(y + ch - gap) - y0)
+        }
+        func glyph(_ col: Int, _ row: Int, _ g: String, _ rgb: RGB, _ a: Double) {
+            cx.fill = pack(rgb); cx.setAlpha(a)
+            cx.text(g, Double(col) * cw + cw / 2, Double(row) * ch + ch / 2)
+        }
+        func shadow(_ col: Int, _ row: Int, _ a: Double) {
+            guard col >= 0, row >= 0, col < cols, row < rows else { return }
+            let x = Double(col) * cw, y = Double(row) * ch
+            cx.fill = P.dark ? 0 : pack(mul(P.water, 0.55)); cx.setAlpha(a)
+            cx.rect(snap(x), snap(y), snap(x + cw) - snap(x), snap(y + ch) - snap(y))
+        }
         cx.font = "600 \(Int(jsRound(ch * 0.74)))px"
-        for p in pads {
-            let c0 = Int((p.x * vw / cw).rounded(.down)), r0 = Int((p.y * vh / ch).rounded(.down))
-            let rc = p.size, rr = p.size * cw / ch
-            let notch = h2(stableSeed(p.id), 1) * Double.pi * 2
-            for dr in -Int(rr.rounded(.up))...Int(rr.rounded(.up)) {
-                for dc in -Int(rc.rounded(.up))...Int(rc.rounded(.up)) {
-                    let ex = Double(dc) / rc, ey = Double(dr) / rr, d = (ex * ex + ey * ey).squareRoot()
-                    if d > 1 { continue }
-                    let ang = atan2(ey, ex)
-                    if d > 0.2, abs(atan2(jsin(ang - notch), jcos(ang - notch))) < 0.32 { continue }
-                    let col = c0 + dc, row = r0 + dr
-                    if col < 0 || row < 0 || col >= cols || row >= rows { continue }
-                    let x = Double(col) * cw, y = Double(row) * ch
-                    cx.fill = under
-                    cx.setAlpha(0.94)
-                    cx.rect(snap(x), snap(y), snap(x + cw) - snap(x), snap(y + ch) - snap(y))
-                    let ribbed = abs(jsin((ang - notch) * 3)) < 0.18 && d > 0.25
-                    let g = d > 0.82 ? "o" : ribbed ? "+" : (h2i(Int32(col), Int32(row)) < 0.5 ? "%" : "#")
-                    cx.fill = ribbed ? vein : leaf
-                    cx.setAlpha(1)
-                    cx.text(g, x + cw / 2, y + ch / 2)
+        let leaf: RGB = P.dark ? [86, 146, 92] : [98, 146, 86]
+        let rim = mul(leaf, 0.8), white: RGB = [255, 255, 255]
+        let alphaBase = P.dark ? 0.86 : 0.92
+        let lx = -0.6, ly = -0.8
+        let cells = pads.map { (pad: $0, cells: padCells($0)) }
+        if padStyle != .glyphs {
+            for (_, cs) in cells { for c in cs where c.cover >= 0.6 { shadow(c.col + 3, c.row + 2, P.dark ? 0.5 : 0.2) } }
+        }
+        for (pad, cs) in cells {
+            for c in cs {
+                let x = Double(c.col) * cw + cw / 2, y = Double(c.row) * ch + ch / 2
+                let nz = 1 - 0.35 * c.d * c.d
+                let gl = sstep(0.62, 0.96, caus(x, y)) * nz
+                let lit = clamp(0.8 + 0.22 * nz + 0.2 * (c.rx * c.d * 0.6 * lx + c.ry * c.d * 0.6 * ly) + 0.3 * gl, 0.62, 1.3)
+                let vein = abs(jsin(c.ang * 3.5)) < 0.16 && c.d > 0.18 && c.d < 0.88
+                let base = c.d > 0.86 ? rim : leaf
+                let tA = (c.cover >= 0.6 ? 1 : c.cover * 1.4) * alphaBase
+                if padStyle == .glyphs {
+                    let idx = Int(clamp(1 + jsRound((1.08 - lit) / 0.46 * 6), 1, Double(RAMP.count - 1)))
+                    glyph(c.col, c.row, vein ? lineGlyph(c.rx, c.ry) : String(RAMP[idx]), mul(base, lit), 0.9 * c.cover)
+                    continue
+                }
+                if vein {
+                    tile(c.col, c.row, mul(leaf, lit * 0.9), tA)
+                    glyph(c.col, c.row, lineGlyph(c.rx, c.ry), mul(leaf, P.dark ? 1.25 : 0.55), 0.7 * alphaBase)
+                    continue
+                }
+                tile(c.col, c.row, mul(base, lit), tA)
+                if gl > 0.5 {
+                    glyph(c.col, c.row, "*", mixC(base, white, 0.75), (0.45 + 0.4 * gl) * alphaBase)
+                } else {
+                    let idx = Int(clamp(1 + jsRound((1.08 - lit) / 0.46 * 6), 1, Double(RAMP.count - 1)))
+                    glyph(c.col, c.row, String(RAMP[idx]), mul(base, P.dark ? 0.55 : 0.5), 0.62 * alphaBase)
                 }
             }
+            if padStyle == .bloom, Int(stableSeed(pad.id)) % 2 == 0 { drawBloom(pad, tile: tile, glyph: glyph) }
+            if padStyle == .ripple { drawRipple(pad, glyph: glyph) }
         }
-        let skin: UInt32 = 0x9AD86A, eye: UInt32 = 0xF2E27E, back: UInt32 = 0x14301A
-        for fr in padFrogs where fr.state != .swimming {
-            let p = frogPoint(fr)
-            let c = Int((p.x / cw).rounded(.down)), r = Int(((p.y - p.lift * ch * 1.6) / ch).rounded(.down))
-            let top = ["@", " ", "@"], bottom = fr.state == .hopping ? ["/", "^", "\\"] : ["(", "_", ")"]
-            for i in 0..<3 {
-                let x = Double(c - 1 + i) * cw + cw / 2
-                cx.fill = back
-                cx.setAlpha(0.9)
-                cx.rect(snap(x - cw / 2), snap(Double(r - 1) * ch), snap(x + cw / 2) - snap(x - cw / 2), snap(Double(r + 1) * ch) - snap(Double(r - 1) * ch))
-                cx.setAlpha(1)
-                if top[i] != " " { cx.fill = eye; cx.text(top[i], x, Double(r - 1) * ch + ch / 2) }
-                cx.fill = skin
-                cx.text(bottom[i], x, Double(r) * ch + ch / 2)
+        for f in fish where f.perch != nil { drawFrog(f, tile: tile, glyph: glyph, shadow: shadow) }
+    }
+
+    private func drawBloom(_ pad: LilyPadSpec, tile: (Int, Int, RGB, Double) -> Void, glyph: (Int, Int, String, RGB, Double) -> Void) {
+        let R = padRadius(pad)
+        let c = Int(((pad.x * vw + R * 0.3) / cw).rounded(.down)), r = Int(((pad.y * vh - R * 0.25) / ch).rounded(.down))
+        let petal: RGB = P.dark ? [236, 168, 190] : [226, 132, 160], heart: RGB = [240, 206, 112]
+        for (dc, dr) in [(-1, 0), (1, 0), (0, -1), (0, 1)] {
+            tile(c + dc, r + dr, petal, 0.95)
+            glyph(c + dc, r + dr, "%", mul(petal, 0.55), 0.6)
+        }
+        tile(c, r, heart, 1)
+        glyph(c, r, "@", mul(heart, 0.5), 0.7)
+    }
+
+    private func drawRipple(_ pad: LilyPadSpec, glyph: (Int, Int, String, RGB, Double) -> Void) {
+        let R = padRadius(pad) * 1.18, cx0 = pad.x * vw, cy0 = pad.y * vh
+        let n = max(12, Int(R / cw * 5))
+        for i in 0..<n {
+            let a = Double(i) / Double(n) * Double.pi * 2
+            let w = 0.5 + 0.5 * jsin(t * 1.4 + a * 4 + stableSeed(pad.id))
+            if w < 0.55 { continue }
+            let col = Int(((cx0 + jcos(a) * R) / cw).rounded(.down)), row = Int(((cy0 + jsin(a) * R) / ch).rounded(.down))
+            glyph(col, row, "·", P.dot, 0.35 * w)
+        }
+    }
+
+    private func drawFrog(_ f: Fish, tile: (Int, Int, RGB, Double) -> Void, glyph: (Int, Int, String, RGB, Double) -> Void, shadow: (Int, Int, Double) -> Void) {
+        let p = frogPoint(f)
+        let Kc = f.spec.resolvedScheme(in: P)
+        let c = Int((p.x / cw).rounded(.down)), groundR = Int((p.y / ch).rounded(.down))
+        let r = Int(((p.y - p.lift * ch * 2.2) / ch).rounded(.down))
+        let hop = f.perch?.hopTo != nil
+        let big = frogStyle != .small
+        let body: RGB = frogStyle == .bright ? [178, 216, 94] : mul(mixC(Kc.white, [214, 222, 120], 0.5), 1.12)
+        let spot: RGB = frogStyle == .bright ? [58, 104, 50] : mul(Kc.black, 1.4)
+        let rows: [String] = big
+            ? (hop ? [" e e ", "lbsbl", "/   \\"] : [" ebe ", "lbsbl", " ^ ^ "])
+            : (hop ? ["ebe", "/s\\"] : ["ebe", "lsl"])
+        let w = rows[0].count, top = r - rows.count + 1
+        for (dr, line) in rows.enumerated() {
+            for (dc, k) in line.enumerated() where k != " " {
+                shadow(c - w / 2 + dc + 1, groundR - rows.count + 2 + dr, P.dark ? 0.45 : 0.18)
+            }
+        }
+        for (dr, line) in rows.enumerated() {
+            for (dc, k) in line.enumerated() where k != " " {
+                let col = c - w / 2 + dc
+                switch k {
+                case "e":
+                    tile(col, top + dr, mul(P.eye, 1.0), 0.95)
+                    glyph(col, top + dr, "o", Kc.white, 0.95)
+                case "b", "s":
+                    let base = k == "s" ? spot : body
+                    tile(col, top + dr, base, 0.92)
+                    glyph(col, top + dr, k == "s" ? "#" : "=", mul(base, P.dark ? 0.55 : 0.5), 0.62)
+                case "l":
+                    tile(col, top + dr, mul(body, 0.85), 0.9)
+                    glyph(col, top + dr, dc < w / 2 ? "(" : ")", mul(Kc.fin, P.dark ? 1.1 : 0.8), 0.7)
+                default:
+                    glyph(col, top + dr, String(k), mul(Kc.fin, P.dark ? 1.2 : 0.7), 0.8)
+                }
             }
         }
     }

@@ -296,7 +296,7 @@ extension Pond {
             return 0.1 + 0.9 * sstep(0, pad, d)
         } } ?? { _, _ in 1 }
         // fish.filter(seen > 0).sort(by depth): a stable sort, as JavaScript's
-        let order = fish.enumerated().filter { $0.element.seen > 0 }.sorted { $0.element.depth != $1.element.depth ? $0.element.depth < $1.element.depth : $0.offset < $1.offset }
+        let order = fish.enumerated().filter { $0.element.seen > 0 && $0.element.perch == nil }.sorted { $0.element.depth != $1.element.depth ? $0.element.depth < $1.element.depth : $0.offset < $1.offset }
         var sm = Sampler()
         for (_, f) in order { rasterize(f, &sm, dimAt) }
 

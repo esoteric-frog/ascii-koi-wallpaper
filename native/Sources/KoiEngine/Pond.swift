@@ -67,6 +67,9 @@ public final class Fish {
     var nextHop = 0.0
     var departed = false
     var isPadFrog = false
+    var perch: Perch?
+    var perchCooldown = 0.0, swimUntil = 0.0
+    var lastPad: UUID?
     var fatness: Double { care?.fatness ?? 0.0 }
 
     var variety: String, colour: String
@@ -193,7 +196,8 @@ public final class Pond {
     public var tintSource: (UnsafePointer<UInt32>, UnsafePointer<Float>)?
     var fish: [Fish] = []
     var pads: [LilyPadSpec] = []
-    var padFrogs: [PadFrog] = []
+    public var padStyle = PadStyle.lit
+    public var frogStyle = FrogStyle.small
     var rings: [Ring] = [], food: [Pellet] = [], bubbles: [Bubble] = []
     var plan: [(at: Double, fn: () -> Void)] = []
     var planAt = 0
@@ -328,6 +332,7 @@ public final class Pond {
         let zw = max(1, vw), zh = max(1, vh), k = K
         let maxTilt = 1.0, yLo = 0.14, yHi = 1 - yLo
         f.seen = clamp(f.seen + sign(want - f.seen) * dt * 2, min(f.seen, want), max(f.seen, want))
+        if f.perch != nil { return }
         let right = f.isRareVisitor ? (f.visitorDir > 0) : (jcos(f.a) > 0)
         let base = right ? 0 : Double.pi
         let rawBeat = 0.5 + 0.5 * jsin(t * 0.45 + f.seed)
@@ -569,7 +574,7 @@ public final class Pond {
     public func advance(_ dt: Double) {
         t += dt
         step(dt)
-        stepFrogs()
+        stepPerches()
         stepRings()
         stepFood(dt)
     }
