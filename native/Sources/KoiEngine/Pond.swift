@@ -198,6 +198,7 @@ public final class Pond {
     var pads: [LilyPadSpec] = []
     public var padStyle = PadStyle.lit
     public var frogStyle = FrogStyle.small
+    var padCellCache: (key: PadCellKey, cells: [(pad: LilyPadSpec, cells: [PadCell])])?
     var rings: [Ring] = [], food: [Pellet] = [], bubbles: [Bubble] = []
     var plan: [(at: Double, fn: () -> Void)] = []
     var planAt = 0

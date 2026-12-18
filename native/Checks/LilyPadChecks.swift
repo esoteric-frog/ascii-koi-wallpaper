@@ -104,6 +104,46 @@ func registerLilyPads() {
         expect(!pond.frogSnapshots()[0].isPadFrog, "it is still the wild frog")
     }
 
+    check("frog-mid-hop-lands-safely-when-target-pad-goes") {
+        let pond = Pond(width: 1600, height: 1000, dpr: 1, water: .pond)
+        pond.loadRoster(custom: [], backgroundSlots: [11], care: [:])
+        var pads: [LilyPadSpec] = []
+        for (i, x) in [0.2, 0.4, 0.6, 0.8].enumerated() {
+            for (j, y) in [0.3, 0.6].enumerated() {
+                pads.append(LilyPadSpec(id: UUID(uuidString: "00000000-0000-0000-0000-0000000002\(i)\(j)")!, x: x, y: y, size: 6, screen: 0))
+            }
+        }
+        pond.setLilyPads(pads, frogs: [])
+        var hop: FrogSnapshot?
+        for _ in 0..<(900 * 30) where hop == nil {
+            pond.advance(1.0 / 30)
+            hop = pond.frogSnapshots().first { $0.state == .hopping }
+        }
+        guard let h = hop, let origin = h.padId else { expect(false, "wild frog never hopped"); return }
+        pond.setLilyPads(pads.filter { $0.id == origin }, frogs: [])
+        var stuck = true
+        for _ in 0..<(30 * 30) where stuck {
+            pond.advance(1.0 / 30)
+            stuck = pond.frogSnapshots().first?.state == .hopping
+        }
+        expect(!stuck, "frog stops hopping after its target pad is removed")
+    }
+
+    check("perched-frog-hit-test-at-its-sprite") {
+        let pond = Pond(width: 1600, height: 1000, dpr: 1, water: .pond)
+        let named = FishSpec(id: UUID(uuidString: "00000000-0000-0000-0000-0000000000e1")!, name: "Kermit", species: .frog)
+        pond.loadRoster(custom: [named], backgroundSlots: [], care: [:])
+        pond.setLilyPads([LilyPadSpec(x: 0.5, y: 0.5, size: 6, screen: 0)], frogs: [])
+        var perched: FrogSnapshot?
+        for _ in 0..<(600 * 30) where perched == nil {
+            pond.advance(1.0 / 30)
+            perched = pond.frogSnapshots().first { $0.state == .sitting }
+        }
+        guard let p = perched else { expect(false, "named frog never climbed"); return }
+        expect(pond.hitTest(x: p.x, y: p.y)?.id == named.id, "clicking the sitting frog hits it")
+        expect(pond.fishSnapshots().first { $0.id == named.id }.map { abs($0.headX - p.x) < 20 && abs($0.headY - p.y) < 20 } == true, "name tag follows the sitting frog")
+    }
+
     check("pads-draw-over-the-pond") {
         let pond = Pond(width: 1200, height: 800, dpr: 1, water: .pond)
         pond.loadRoster(custom: [], backgroundSlots: [], care: [:])

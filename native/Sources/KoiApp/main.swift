@@ -349,6 +349,7 @@ final class App: NSObject, NSApplicationDelegate {
 
     private func syncRosters() {
         guard !windows.isEmpty else { return }
+        syncCareFromPonds()
         let buckets = PondStore.distribute(pondState.customFish, across: windows.count)
         let now = Date().timeIntervalSince1970
         for (idx, (_, _, v)) in windows.enumerated() {

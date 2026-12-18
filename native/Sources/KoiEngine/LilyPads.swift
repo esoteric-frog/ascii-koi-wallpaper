@@ -37,6 +37,12 @@ public struct FrogSnapshot: Equatable, Sendable {
     public let y: Double
 }
 
+struct PadCellKey: Equatable {
+    let pads: [LilyPadSpec]
+    let vw: Double, vh: Double, cw: Double
+    let style: PadStyle
+}
+
 struct Perch {
     var padId: UUID
     var until: Double
@@ -147,8 +153,12 @@ extension Pond {
             if var p = f.perch {
                 guard pads.contains(where: { $0.id == p.padId }) else { leavePad(f); continue }
                 if let to = p.hopTo {
-                    guard t - p.hopStart >= HOP_TIME, let pad = pads.first(where: { $0.id == to }) else { continue }
-                    perch(f, on: pad, splash: true)
+                    guard let pad = pads.first(where: { $0.id == to }) else {
+                        p.hopTo = nil
+                        f.perch = p
+                        continue
+                    }
+                    if t - p.hopStart >= HOP_TIME { perch(f, on: pad, splash: true) }
                     continue
                 }
                 guard t >= p.until else { continue }
@@ -164,11 +174,11 @@ extension Pond {
                 }
                 continue
             }
-            guard t > f.perchCooldown, let pad = nearestPad(headX(f), headY(f)) else { continue }
+            guard f.seen > 0.05, t > f.perchCooldown, let pad = nearestPad(headX(f), headY(f)) else { continue }
             let c = (x: pad.x * vw, y: pad.y * vh), r = padRadius(pad)
             let d = hypot(c.x - headX(f), c.y - headY(f))
             let homesick = f.isPadFrog && t > f.swimUntil
-            if d < r * 0.8 || (f.isPadFrog && t > f.swimUntil + 25) {
+            if d < r * 0.8 || (f.isPadFrog && t > f.swimUntil + 25 && d < r * 1.5) {
                 perch(f, on: pad, splash: true)
             } else if homesick || (d < r * 3 && h2(f.seed, jsRound(t)) < 0.5) {
                 f.seekX = c.x; f.seekY = c.y; f.seekFrom = t; f.seekUntil = t + 1
@@ -213,7 +223,7 @@ extension Pond {
 
     // MARK: Drawing, in the koi's own cell style: lit tiles, ramp glyphs, caustic glints and an offset shadow.
 
-    private struct PadCell { let col: Int; let row: Int; let cover: Double; let d: Double; let ang: Double; let rx: Double; let ry: Double }
+    struct PadCell { let col: Int; let row: Int; let cover: Double; let d: Double; let ang: Double; let rx: Double; let ry: Double }
 
     private func padCells(_ p: LilyPadSpec) -> [PadCell] {
         let cx0 = p.x * vw, cy0 = p.y * vh, R = padRadius(p)
@@ -267,7 +277,14 @@ extension Pond {
         let rim = mul(leaf, 0.8), white: RGB = [255, 255, 255]
         let alphaBase = P.dark ? 0.86 : 0.92
         let lx = -0.6, ly = -0.8
-        let cells = pads.map { (pad: $0, cells: padCells($0)) }
+        let key = PadCellKey(pads: pads, vw: vw, vh: vh, cw: cw, style: padStyle)
+        let cells: [(pad: LilyPadSpec, cells: [PadCell])]
+        if padStyle != .ripple, let cached = padCellCache, cached.key == key {
+            cells = cached.cells
+        } else {
+            cells = pads.map { (pad: $0, cells: padCells($0)) }
+            padCellCache = (key, cells)
+        }
         if padStyle != .glyphs {
             for (_, cs) in cells { for c in cs where c.cover >= 0.6 { shadow(c.col + 3, c.row + 2, P.dark ? 0.5 : 0.2) } }
         }
@@ -301,7 +318,7 @@ extension Pond {
             if padStyle == .bloom, Int(stableSeed(pad.id)) % 2 == 0 { drawBloom(pad, tile: tile, glyph: glyph) }
             if padStyle == .ripple { drawRipple(pad, glyph: glyph) }
         }
-        for f in fish where f.perch != nil { drawFrog(f, tile: tile, glyph: glyph, shadow: shadow) }
+        for f in fish where f.perch != nil && f.seen > 0.05 { drawFrog(f, tile: tile, glyph: glyph, shadow: shadow) }
     }
 
     private func drawBloom(_ pad: LilyPadSpec, tile: (Int, Int, RGB, Double) -> Void, glyph: (Int, Int, String, RGB, Double) -> Void) {
