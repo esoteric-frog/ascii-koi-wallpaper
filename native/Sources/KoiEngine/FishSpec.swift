@@ -803,6 +803,30 @@ public struct SavedPondState: Codable, Equatable, Sendable {
         return spec
     }
 
+    /// Names the fish double-clicked in `pond`. A saved fish may have swum to another screen while the name was typed.
+    public mutating func nameFish(_ id: UUID, _ name: String?, clickedIn pond: Pond, ponds: [Pond]) {
+        if customFish.contains(where: { $0.id == id }) {
+            renameFish(id, to: name, in: ponds)
+        } else if let spec = pond.nameFish(id: id, name: name), spec.name != nil {
+            addCustomFish(spec)
+        }
+    }
+
+    /// Renames a saved fish in the saved list and in every pond.
+    public mutating func renameFish(_ id: UUID, to newName: String?, in ponds: [Pond]) {
+        let trimmed = newName?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let finalName = (trimmed?.isEmpty == true) ? nil : trimmed
+        if let idx = customFish.firstIndex(where: { $0.id == id }) {
+            customFish[idx].name = finalName
+        }
+        if finalName == nil {
+            careByFishId[id] = nil
+        } else if careByFishId[id] == nil {
+            careByFishId[id] = FishCareState(lastFedAt: Date().timeIntervalSince1970)
+        }
+        for pond in ponds { pond.nameFish(id: id, name: finalName) }
+    }
+
     public static func empty() -> SavedPondState { SavedPondState() }
 
     /// Adds a non-rare custom fish (or rejects any attempt to spawn/duplicate a rare trophy).

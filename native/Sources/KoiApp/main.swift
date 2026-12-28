@@ -389,42 +389,22 @@ final class App: NSObject, NSApplicationDelegate {
     }
 
     private func applyFishName(fishId: UUID, in view: PondView, newName: String?) {
-        let updated = view.pond.nameFish(id: fishId, name: newName)
         syncCareFromPonds()
-        if let idx = pondState.customFish.firstIndex(where: { $0.id == fishId }) {
-            pondState.customFish[idx].name = updated?.name
-            if updated?.name == nil {
-                pondState.careByFishId[fishId] = nil
-            }
-        } else if let spec = updated, spec.name != nil {
-            pondState.addCustomFish(spec)
-        }
-        view.dirty = true
-        view.wake(2)
-        store.save(pondState)
-        refreshStudio()
+        pondState.nameFish(fishId, newName, clickedIn: view.pond, ponds: windows.map { $0.2.pond })
+        saveNames()
     }
 
     private func renameSavedFish(id: UUID, newName: String?) {
-        let trimmed = newName?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let finalName = (trimmed?.isEmpty == true) ? nil : trimmed
-        if let idx = pondState.customFish.firstIndex(where: { $0.id == id }) {
-            pondState.customFish[idx].name = finalName
-        }
-        if let finalName, !finalName.isEmpty {
-            if pondState.careByFishId[id] == nil {
-                pondState.careByFishId[id] = FishCareState(lastFedAt: Date().timeIntervalSince1970)
-            }
-        } else {
-            pondState.careByFishId[id] = nil
-        }
-        for (_, _, v) in windows {
-            if v.pond.nameFish(id: id, name: finalName) != nil {
-                v.dirty = true
-                v.wake(2)
-            }
-        }
+        pondState.renameFish(id, to: newName, in: windows.map { $0.2.pond })
+        saveNames()
+    }
+
+    private func saveNames() {
         syncCareFromPonds()
+        for (_, _, v) in windows {
+            v.dirty = true
+            v.wake(2)
+        }
         store.save(pondState)
         refreshStudio()
     }

@@ -128,6 +128,38 @@ func registerFishTop() {
         expect(wrong == 0, "asked \(wrong) times to leave against the swim direction")
     }
 
+    check("naming-a-fish-that-swam-to-the-next-screen-keeps-its-name") {
+        let spec = FishSpec(id: UUID(uuidString: "00000000-0000-0000-0000-0000000000c9")!, name: "Rover", swimSpeed: 1.6)
+        var state = SavedPondState.empty()
+        state.addCustomFish(spec)
+        state.careByFishId[spec.id] = FishCareState(lastFedAt: 1000, hunger: 0.4, fatness: 0.2)
+        let left = Pond(width: 1200, height: 800, dpr: 1, water: .pond)
+        let right = Pond(width: 1200, height: 800, dpr: 1, water: .pond)
+        for p in [left, right] { p.loadRoster(custom: [], backgroundSlots: [], care: [:]) }
+        var gone = false
+        left.onDepart = { d in gone = true; right.arrive(d); return true }
+        left.arrive(Departure(spec: spec, care: state.careByFishId[spec.id], isCustom: true, movingRight: true, ny: 0.5, angle: 0))
+        for _ in 0..<(120 * 30) where !gone { left.advance(1.0 / 30) }
+        expect(gone && left.fishSnapshots().isEmpty, "the fish left the clicked screen while the name was typed")
+        state.nameFish(spec.id, "Bubbles", clickedIn: left, ponds: [left, right])
+        expect(state.customFish.first?.name == "Bubbles", "the typed name is saved, got \(state.customFish.first?.name ?? "nil")")
+        expect(state.careByFishId[spec.id]?.hunger == 0.4, "its care is kept")
+        expect(right.fishSnapshots().first?.name == "Bubbles", "the fish shows the new name where it swims now")
+        state.nameFish(spec.id, nil, clickedIn: right, ponds: [left, right])
+        expect(state.customFish.first?.name == nil && state.careByFishId[spec.id] == nil, "an empty name still clears name and care")
+    }
+
+    check("naming-a-wild-fish-on-screen-saves-it") {
+        let pond = Pond(width: 1200, height: 800, dpr: 1, water: .pond)
+        pond.loadRoster(custom: [], backgroundSlots: [0], care: [:])
+        var state = SavedPondState.empty()
+        let id = pond.fishSnapshots()[0].id
+        state.nameFish(id, "  Pip ", clickedIn: pond, ponds: [pond])
+        expect(state.customFish.map(\.id) == [id] && state.customFish.first?.name == "Pip", "the wild fish is saved under its name")
+        state.nameFish(UUID(), "Ghost", clickedIn: pond, ponds: [pond])
+        expect(state.customFish.count == 1 && state.careByFishId.isEmpty, "a wild fish that is gone adds nothing")
+    }
+
     check("pond-fish-crosses-to-neighbor-screen") {
         let spec = FishSpec(id: UUID(uuidString: "00000000-0000-0000-0000-0000000000c5")!, name: "Rover", swimSpeed: 1.6)
         let left = Pond(width: 1200, height: 800, dpr: 1, water: .pond)
