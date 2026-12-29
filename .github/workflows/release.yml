@@ -10,7 +10,7 @@ jobs:
   release:
     runs-on: macos-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Install librsvg for icon generation
         run: brew install librsvg
       - name: Run engine checks
