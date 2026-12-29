@@ -150,6 +150,10 @@ final class App: NSObject, NSApplicationDelegate {
         s.onSelectFps = { [weak self] f in self?.setFps(f) }
         s.onSelectSwim = { [weak self] n in self?.setSwim(n) }
         s.onAddLilyPad = { [weak self] in self?.addLilyPad() }
+        s.onToggleRemovePads = { [weak self] in
+            guard let self else { return }
+            self.setRemovingPads(!self.removingPads)
+        }
         s.onToggleLogin = { [weak self] in self?.toggleLogin() }
         s.onReload = { [weak self] in self?.build() }
         s.onQuit = { NSApp.terminate(nil) }
@@ -163,6 +167,9 @@ final class App: NSObject, NSApplicationDelegate {
         s.nameDisplayMode = nameDisplayMode
         s.fps = fps
         s.swim = swim
+        s.padCount = pondState.lilyPads.filter { $0.screen == menuScreenIndex }.count
+        s.anyPads = !pondState.lilyPads.isEmpty
+        s.removingPads = removingPads
         s.openAtLogin = SMAppService.mainApp.status == .enabled
         s.namedFishCount = pondState.customFish.filter {
             !($0.name?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
@@ -241,6 +248,13 @@ final class App: NSObject, NSApplicationDelegate {
                 self.applyFishName(fishId: trophy.id, in: view, newName: newName)
             }
         }
+        view.onRemovePad = { [weak self] pad in
+            guard let self else { return }
+            self.syncCareFromPonds()
+            self.pondState.removeLilyPad(pad)
+            self.padsChanged()
+        }
+        view.onStopRemovingPads = { [weak self] in self?.setRemovingPads(false) }
         view.onCareChanged = { [weak self] in
             guard let self else { return }
             self.syncCareFromPonds()
@@ -315,9 +329,7 @@ final class App: NSObject, NSApplicationDelegate {
             guard let self else { return }
             self.syncCareFromPonds()
             self.pondState.clearLilyPads()
-            self.store.save(self.pondState)
-            self.syncRosters()
-            self.refreshStudio()
+            self.padsChanged()
         }
         studio.model.onBackgroundCountChanged = { [weak self] count in
             guard let self else { return }
@@ -355,8 +367,7 @@ final class App: NSObject, NSApplicationDelegate {
         for (idx, (_, _, v)) in windows.enumerated() {
             let bucket = idx < buckets.count ? buckets[idx] : []
             v.pond.loadRoster(custom: bucket, backgroundSlots: pondState.visibleBackgroundSlots, care: pondState.careByFishId)
-            let pads = pondState.lilyPads.filter { $0.screen % windows.count == idx }
-            v.pond.setLilyPads(pads, frogs: pondState.frogs)
+            showPads(on: v, idx)
             v.pond.applyWallClock(now: now)
             v.dirty = true
             v.wake(2)
@@ -377,15 +388,40 @@ final class App: NSObject, NSApplicationDelegate {
         }
     }
 
+    private func showPads(on v: PondView, _ idx: Int) {
+        v.pond.setLilyPads(pondState.lilyPads.filter { $0.screen % windows.count == idx }, frogs: pondState.frogs)
+    }
+
+    /// Saves and shows a pad change; every fish keeps swimming where it is.
+    private func padsChanged() {
+        store.save(pondState)
+        for (idx, (_, _, v)) in windows.enumerated() {
+            showPads(on: v, idx)
+            v.dirty = true
+            v.wake(4)
+        }
+        if pondState.lilyPads.isEmpty { setRemovingPads(false) }
+        refreshStudio()
+    }
+
+    var removingPads: Bool { windows.contains { $0.2.removingPads } }
+
+    func setRemovingPads(_ on: Bool) {
+        for (_, _, v) in windows { v.removingPads = on }
+        syncMenuBarState()
+    }
+
+    /// The screen that shows the menu bar fish; new pads go there.
+    var menuScreenIndex: Int {
+        let menuScreen = item?.button?.window?.screen
+        return windows.firstIndex(where: { $0.0 == menuScreen }) ?? 0
+    }
+
     func addLilyPad() {
-        let menuScreen = item.button?.window?.screen
-        let idx = windows.firstIndex(where: { $0.0 == menuScreen }) ?? 0
         var rng = SystemRandomNumberGenerator()
         syncCareFromPonds()
-        guard pondState.addLilyPad(screen: idx, using: &rng) != nil else { return }
-        store.save(pondState)
-        syncRosters()
-        refreshStudio()
+        guard pondState.addLilyPad(screen: menuScreenIndex, using: &rng) != nil else { return }
+        padsChanged()
     }
 
     private func applyFishName(fishId: UUID, in view: PondView, newName: String?) {
@@ -588,7 +624,7 @@ final class App: NSObject, NSApplicationDelegate {
               let (s, _, v) = windows.first(where: { $0.0.frame.contains(p) }) else { return }
         let x = p.x - s.frame.minX, y = s.frame.maxY - p.y
         let hit = v.pond.hitTest(x: x, y: y)
-        let bypassThrottle = (event.clickCount == 2) || (hit?.isRareVisitor == true)
+        let bypassThrottle = v.removingPads || (event.clickCount == 2) || (hit?.isRareVisitor == true)
         if !bypassThrottle && Date().timeIntervalSince(lastFeed) <= 0.4 { return }
         if bypassThrottle { v.fedAt = 0 }
         if v.handleClick(x: x, y: y, clickCount: event.clickCount, screenPoint: p) {

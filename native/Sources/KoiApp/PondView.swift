@@ -55,6 +55,12 @@ final class PondView: NSView {
     var onRequestName: ((_ fishId: UUID, _ currentName: String?, _ subtitle: String?, _ screenPoint: NSPoint) -> Void)?
     var onCatchRare: ((_ rareFishId: UUID, _ screenPoint: NSPoint) -> Void)?
     var onCareChanged: (() -> Void)?
+    var onRemovePad: ((UUID) -> Void)?
+    var onStopRemovingPads: (() -> Void)?
+    var removingPads: Bool {
+        get { pond.removingPads }
+        set { pond.removingPads = newValue; dirty = true; wake(1) }
+    }
 
     // the app's switches (main.swift sets them)
     var covered = false { didSet { if covered != oldValue { covered ? sleep() : resume() } } }
@@ -421,6 +427,11 @@ final class PondView: NSView {
     @discardableResult
     func handleClick(x: Double, y: Double, clickCount: Int, screenPoint: NSPoint) -> Bool {
         guard !previewOnly else { return false }
+        if removingPads {
+            guard clickCount == 1 else { return true }
+            if let pad = pond.padHit(x: x, y: y) { onRemovePad?(pad) } else { onStopRemovingPads?() }
+            return true
+        }
         if let hit = pond.hitTest(x: x, y: y) {
             if hit.isRareVisitor {
                 wake(10)

@@ -72,7 +72,7 @@ extension Pond {
 
     // pond.js:357-439
     func rasterize(_ f: Fish, _ sm: inout Sampler, _ dimAt: (Double, Double) -> Double) {
-        let k = K, hx = headX(f), hy = headY(f), L = f.L0 * k
+        let pose = frogPose(f), k = K * pose.scale, hx = headX(f), hy = headY(f) - pose.lift * ch * 2.2, L = f.L0 * k
         let swim = 0.25 + 0.9 * f.beat
         let profile = f.spec.species.profile
         let fat = f.fatness
@@ -101,8 +101,8 @@ extension Pond {
         if isLegacy {
             sm.finsL = Fins(flare: flareL); sm.finsR = Fins(flare: flareR)
         } else {
-            sm.finsL = Fins(flare: flareL, profile: profile, finStyle: f.spec.finStyle, widthScale: f.spec.widthScale, fatness: fat, shapeMode: shapeMode)
-            sm.finsR = Fins(flare: flareR, profile: profile, finStyle: f.spec.finStyle, widthScale: f.spec.widthScale, fatness: fat, shapeMode: shapeMode)
+            sm.finsL = Fins(flare: flareL, profile: profile, finStyle: f.spec.finStyle, widthScale: f.spec.widthScale, fatness: fat, shapeMode: shapeMode, tuck: pose.tuck)
+            sm.finsR = Fins(flare: flareR, profile: profile, finStyle: f.spec.finStyle, widthScale: f.spec.widthScale, fatness: fat, shapeMode: shapeMode, tuck: pose.tuck)
         }
         sm.prepare()
         var x0 = Double.infinity, y0 = Double.infinity, x1 = -Double.infinity, y1 = -Double.infinity
@@ -139,7 +139,7 @@ extension Pond {
         let fSeed = f.seed
         let fMarks = f.marks
         let fSeen = f.seen
-        let sdc = 1 + Int(jsRound(depth * 2)), sdr = 1 + Int(jsRound(depth))
+        let high = Int(jsRound(pose.lift * 3)), drop = depth * (1 - pose.tuck), sdc = 1 + Int(jsRound(drop * 2)) + high, sdr = 1 + Int(jsRound(drop)) + high
         let lx = -0.6, ly = -0.8
         let white: RGB = [255, 255, 255]
         let shimmerPhase = hasShimmer ? (t * 0.9).truncatingRemainder(dividingBy: 2 * Double.pi) : 0

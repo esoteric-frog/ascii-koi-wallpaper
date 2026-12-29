@@ -86,16 +86,19 @@ public struct FinShape {
 /// The two fins of classify() for one flare value.
 public struct Fins {
     let pec: FinShape, pel: FinShape, flare: Double
+    /// 0 = a frog swimming, legs out behind; 1 = a frog sitting, legs folded at its sides.
+    var tuck = 0.0
     public init(flare: Double) {
         self.flare = flare
         pec = FinShape(0.2, 0.9 + 0.45 * (flare - 1), 0.07 * flare, 0.038)
         pel = FinShape(0.47, 0.75, 0.038, 0.019)
     }
-    public init(flare: Double, profile: FishProfile, finStyle: FinStyle, widthScale: Double, fatness: Double, shapeMode: Int = 0) {
+    public init(flare: Double, profile: FishProfile, finStyle: FinStyle, widthScale: Double, fatness: Double, shapeMode: Int = 0, tuck: Double = 0) {
         self.flare = flare
+        self.tuck = tuck
         let rm = finStyle.reachMultiplier
         let wm = finStyle.widthMultiplier
-        let pecAngle = shapeMode == 1 ? (1.35 + 0.35 * (flare - 1)) : (0.9 + 0.45 * (flare - 1))
+        let pecAngle = lerp(shapeMode == 1 ? (1.35 + 0.35 * (flare - 1)) : (0.9 + 0.45 * (flare - 1)), 2.0, tuck)
         let pelAngle = shapeMode == 1 ? 0.55 : 0.75
         pec = FinShape(profile.pecRoot, pecAngle, profile.pecReach * rm * flare, profile.pecWidth * wm, profile: profile, widthScale: widthScale, fatness: fatness, shapeMode: shapeMode)
         pel = FinShape(profile.pelRoot, pelAngle, profile.pelReach * rm, profile.pelWidth * wm, profile: profile, widthScale: widthScale, fatness: fatness, shapeMode: shapeMode)
@@ -182,6 +185,9 @@ public func classify(
         hit.kind = isEye ? 3 : isRidge ? 4 : 1
         return true
     }
+    if shapeMode == 2, fins.tuck > 0 {
+        return foldedLeg(s, a, fins.tuck, widthScale, &hit) || fin(s, a, profile.pecRoot, fins.pec, &hit)
+    }
     if shapeMode == 2 {
         // Frog trailing V-shaped webbed hind kick legs (no fish tail)
         if s > 0.54 && s <= 0.96 && past <= 0 {
@@ -206,6 +212,23 @@ public func classify(
     if fin(s, a, profile.pecRoot, fins.pec, &hit) { return true }
     if profile.hasPelvic && fins.pel.reach > 0 && fins.pel.width > 0 {
         return fin(s, a, profile.pelRoot, fins.pel, &hit)
+    }
+    return false
+}
+
+private let LEG_OUT: [(s: Double, a: Double)] = [(0.54, 0.052), (0.66, 0.091), (0.78, 0.129), (0.96, 0.187)]
+private let LEG_IN: [(s: Double, a: Double)] = [(0.54, 0.08), (0.37, 0.25), (0.62, 0.20), (0.58, 0.285)]
+private let LEG_W = [0.036, 0.030, 0.036]
+/// A frog's hind leg (hip, knee, ankle, toes) between stretched out behind and folded at its side.
+private func foldedLeg(_ s: Double, _ a: Double, _ tuck: Double, _ widthScale: Double, _ hit: inout Hit) -> Bool {
+    for j in 0..<3 {
+        let s0 = lerp(LEG_OUT[j].s, LEG_IN[j].s, tuck), a0 = lerp(LEG_OUT[j].a, LEG_IN[j].a, tuck)
+        let ds = lerp(LEG_OUT[j + 1].s, LEG_IN[j + 1].s, tuck) - s0, da = lerp(LEG_OUT[j + 1].a, LEG_IN[j + 1].a, tuck) - a0
+        let u = clamp(((s - s0) * ds + (a - a0) * da) / (ds * ds + da * da), 0, 1)
+        let d = hypot(s - s0 - ds * u, a - a0 - da * u), w = LEG_W[j] * widthScale
+        if d > w { continue }
+        hit.kind = j == 2 ? 2 : 1; hit.across = d / w; hit.rs = ds; hit.ra = da
+        return true
     }
     return false
 }

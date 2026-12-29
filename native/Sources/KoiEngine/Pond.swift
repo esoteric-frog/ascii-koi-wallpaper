@@ -68,7 +68,7 @@ public final class Fish {
     var departed = false
     var isPadFrog = false
     var perch: Perch?
-    var perchCooldown = 0.0, swimUntil = 0.0
+    var perchCooldown = 0.0
     var lastPad: UUID?
     var fatness: Double { care?.fatness ?? 0.0 }
 
@@ -197,7 +197,8 @@ public final class Pond {
     var fish: [Fish] = []
     var pads: [LilyPadSpec] = []
     public var padStyle = PadStyle.lit
-    public var frogStyle = FrogStyle.small
+    /// Pads turn red while a click on one takes it away.
+    public var removingPads = false
     var padCellCache: (key: PadCellKey, cells: [(pad: LilyPadSpec, cells: [PadCell])])?
     var rings: [Ring] = [], food: [Pellet] = [], bubbles: [Bubble] = []
     var plan: [(at: Double, fn: () -> Void)] = []
@@ -575,7 +576,7 @@ public final class Pond {
     public func advance(_ dt: Double) {
         t += dt
         step(dt)
-        stepPerches()
+        stepPerches(dt)
         stepRings()
         stepFood(dt)
     }

@@ -26,7 +26,6 @@ public struct FrogSpec: Codable, Equatable, Identifiable, Sendable {
 public enum FrogState: String, Sendable { case sitting, hopping, swimming }
 
 public enum PadStyle: String, CaseIterable, Sendable { case lit, glyphs, bloom, ripple }
-public enum FrogStyle: String, CaseIterable, Sendable { case small, large, bright }
 
 public struct FrogSnapshot: Equatable, Sendable {
     public let id: UUID
@@ -43,14 +42,23 @@ struct PadCellKey: Equatable {
     let style: PadStyle
 }
 
+/// A frog out of the water: sitting on `padId`, or in the air when `from` is set.
+/// A leap back into the water has no `padId`; it ends at `dive`.
 struct Perch {
-    var padId: UUID
-    var until: Double
-    var hopTo: UUID?
+    var padId: UUID?
+    var heading: Double
+    var until = 0.0
+    var from: (x: Double, y: Double)?
+    var dive = (x: 0.0, y: 0.0)
     var hopStart = 0.0
+    var fromPad: UUID?
+    var fromScale = 1.0
 }
 
 let HOP_TIME = 0.9
+let FROG_LENGTH = 108.0
+/// The middle of a sitting frog, and so half its length, as a fraction of its swimming length.
+let FROG_MIDDLE = 0.31
 
 func stableSeed(_ id: UUID) -> Double {
     withUnsafeBytes(of: id.uuid) { b in Double(b.reduce(0) { ($0 &* 31 &+ Int($1)) % 1_000_003 }) }
@@ -78,6 +86,16 @@ extension SavedPondState {
         return nil
     }
 
+    /// Takes one pad away. Its frogs move to the nearest pad left on that screen, or leave with the last pad.
+    public mutating func removeLilyPad(_ id: UUID) {
+        guard let gone = lilyPads.first(where: { $0.id == id }) else { return }
+        lilyPads.removeAll { $0.id == id }
+        let next = lilyPads.filter { $0.screen == gone.screen }
+            .min { hypot($0.x - gone.x, $0.y - gone.y) < hypot($1.x - gone.x, $1.y - gone.y) }
+        frogs = frogs.compactMap { f in f.padId != id ? f : next.map { FrogSpec(id: f.id, padId: $0.id) } }
+        if frogs.count > lilyPads.count { frogs.removeLast(frogs.count - lilyPads.count) }
+    }
+
     public mutating func clearLilyPads() {
         lilyPads.removeAll()
         frogs.removeAll()
@@ -85,15 +103,21 @@ extension SavedPondState {
 }
 
 extension Pond {
+    /// Shows these pads and pad frogs. Frogs already in the pond keep their place; one whose pad is gone drops into the water.
     public func setLilyPads(_ newPads: [LilyPadSpec], frogs specs: [FrogSpec]) {
-        fish.removeAll(where: \.isPadFrog)
-        pads = newPads
         let ids = Set(newPads.map(\.id))
-        for f in fish where f.perch.map({ !ids.contains($0.padId) }) == true { leavePad(f) }
-        for spec in specs where ids.contains(spec.padId) {
+        let homes = specs.filter { ids.contains($0.padId) }
+        fish.removeAll { f in f.isPadFrog && !homes.contains { $0.id == f.id } }
+        for f in fish { if let pad = f.perch?.padId, !ids.contains(pad) { enterWater(f) } }
+        pads = newPads
+        for spec in homes {
+            if let f = fish.first(where: { $0.isPadFrog && $0.id == spec.id }) {
+                if f.lastPad.map(ids.contains) != true { f.lastPad = spec.padId }
+                continue
+            }
             var look = FishSpec.preset(.frog, pattern: .calico, seed: stableSeed(spec.id))
             look.id = spec.id
-            look.length = 74
+            look.length = FROG_LENGTH
             look.palettePreset = nil
             look.baseColor = FishRGB(122, 156, 98)
             look.accentColor = FishRGB(82, 114, 68)
@@ -103,15 +127,22 @@ extension Pond {
             f.isPadFrog = true
             f.seen = 1
             f.depth = 0.9
-            if let pad = newPads.first(where: { $0.id == spec.padId }) { perch(f, on: pad, splash: false) }
+            f.rise = 1
+            sit(f, on: spec.padId, heading: h2(f.seed, 7) * Double.pi * 2)
+            stepPose(f, 1)
             fish.append(f)
         }
+    }
+
+    /// The pad under a point, the top one first.
+    public func padHit(x: Double, y: Double) -> UUID? {
+        pads.last { hypot($0.x * vw - x, $0.y * vh - y) <= padRadius($0) }?.id
     }
 
     public func frogSnapshots() -> [FrogSnapshot] {
         fish.filter { $0.spec.species == .frog }.map { f in
             let p = frogPoint(f)
-            let state: FrogState = f.perch == nil ? .swimming : (f.perch?.hopTo != nil ? .hopping : .sitting)
+            let state: FrogState = f.perch == nil ? .swimming : (f.perch?.from != nil ? .hopping : .sitting)
             return FrogSnapshot(id: f.id, state: state, padId: f.perch?.padId ?? f.lastPad, isPadFrog: f.isPadFrog, x: p.x, y: p.y)
         }
     }
@@ -129,91 +160,158 @@ extension Pond {
 
     public func padRadiusPx(_ id: UUID) -> Double? { pads.first(where: { $0.id == id }).map(padRadius) }
 
-    func padRadius(_ p: LilyPadSpec) -> Double { p.size * cw }
+    /// Never smaller than a sitting frog, so a frog keeps its swimming size on every pad.
+    func padRadius(_ p: LilyPadSpec) -> Double { max(p.size * cw, FROG_LENGTH * K * FROG_MIDDLE * 1.2) }
 
-    func sitPoint(_ f: Fish, on padId: UUID) -> (x: Double, y: Double) {
-        guard let pad = pads.first(where: { $0.id == padId }) else { return (headX(f), headY(f)) }
-        let r = padRadius(pad)
-        return (pad.x * vw + (h2(f.seed, 7) - 0.5) * r * 0.7, pad.y * vh + (h2(f.seed, 8) - 0.5) * r * 0.45)
+    /// How much a frog spreads to fill `padId`: 1 or more, never smaller than when it swims.
+    private func padFit(_ f: Fish, _ padId: UUID?) -> Double {
+        guard let pad = pads.first(where: { $0.id == padId }) else { return 1 }
+        return max(1, padRadius(pad) * 0.86 / (f.L0 * K * FROG_MIDDLE))
     }
 
-    func frogPoint(_ f: Fish) -> (x: Double, y: Double, lift: Double) {
-        guard let p = f.perch else { return (headX(f), headY(f), 0) }
-        let home = sitPoint(f, on: p.padId)
-        guard let to = p.hopTo else { return (home.x, home.y, 0) }
-        let dest = sitPoint(f, on: to)
-        let u = clamp((t - p.hopStart) / HOP_TIME, 0, 1)
-        return (lerp(home.x, dest.x, u), lerp(home.y, dest.y, u), jsin(u * Double.pi))
+    /// Where the snout goes, so that the middle of the frog is on the middle of the pad.
+    private func landing(_ f: Fish, _ p: Perch) -> (x: Double, y: Double) {
+        guard let id = p.padId, let c = padCenter(id) else { return p.dive }
+        let d = f.L0 * K * padFit(f, id) * FROG_MIDDLE
+        return (c.x + jcos(p.heading) * d, c.y + jsin(p.heading) * d)
     }
 
-    /// Frogs in the water climb onto pads they pass; frogs on pads hop to another pad or dive back in.
-    func stepPerches() {
-        guard !pads.isEmpty || fish.contains(where: { $0.perch != nil }) else { return }
-        for f in fish where f.spec.species == .frog {
-            if var p = f.perch {
-                guard pads.contains(where: { $0.id == p.padId }) else { leavePad(f); continue }
-                if let to = p.hopTo {
-                    guard let pad = pads.first(where: { $0.id == to }) else {
-                        p.hopTo = nil
-                        f.perch = p
-                        continue
+    private func hopProgress(_ p: Perch) -> Double { clamp((t - p.hopStart) / HOP_TIME, 0, 1) }
+
+    func frogPoint(_ f: Fish) -> (x: Double, y: Double) {
+        guard let p = f.perch else { return (headX(f), headY(f)) }
+        let dest = landing(f, p)
+        guard let from = p.from else { return dest }
+        let u = hopProgress(p)
+        return (lerp(from.x, dest.x, u), lerp(from.y, dest.y, u))
+    }
+
+    /// The one frog drawing in its states: `tuck` folds the legs, `scale` fits the pad, `lift` is the height of a hop.
+    func frogPose(_ f: Fish) -> (tuck: Double, scale: Double, lift: Double) {
+        guard let p = f.perch else { return (0, 1, 0) }
+        let fit = padFit(f, p.padId)
+        guard p.from != nil else { return (1, fit, 0) }
+        let u = hopProgress(p), lift = jsin(u * Double.pi)
+        return (max(weight(p, on: p.fromPad), weight(p, on: p.padId)), lerp(p.fromScale, fit, u) * (1 + 0.1 * lift), lift)
+    }
+
+    /// How much a frog rests on a pad: 1 sitting, 0 in the air, with a push at take-off and at landing.
+    private func weight(_ p: Perch, on padId: UUID?) -> Double {
+        guard let padId else { return 0 }
+        if p.from == nil { return p.padId == padId ? 1 : 0 }
+        let u = hopProgress(p)
+        return max(p.fromPad == padId ? 1 - sstep(0, 0.25, u) : 0, p.padId == padId ? sstep(0.6, 1, u) : 0)
+    }
+
+    private func turnTo(_ to: Double, from: Double) -> Double { atan2(jsin(to - from), jcos(to - from)) }
+
+    /// Turns a frog that is out of the water to its heading and straightens its back, a little each step.
+    private func stepPose(_ f: Fish, _ dt: Double) {
+        guard let p = f.perch else { return }
+        let ease = min(1, dt * 9)
+        f.a += turnTo(p.heading, from: f.a) * ease
+        f.rise += (1 - f.rise) * ease
+        f.kick *= exp(-3.5 * dt)
+        f.turn = 0
+        for j in 1..<N {
+            let px = Double(f.nodes[j * 2 - 2]), py = Double(f.nodes[j * 2 - 1])
+            var d = atan2(Double(f.nodes[j * 2 + 1]) - py, Double(f.nodes[j * 2]) - px)
+            d += turnTo(f.a + Double.pi, from: d) * ease
+            f.nodes[j * 2] = Float(px + jcos(d) * f.seg)
+            f.nodes[j * 2 + 1] = Float(py + jsin(d) * f.seg)
+        }
+    }
+
+    /// Frogs in the water swim to the nearest free pad and leap on; frogs on pads hop to another pad or leap back in.
+    func stepPerches(_ dt: Double) {
+        for f in fish where f.spec.species == .frog && (f.perch != nil || !pads.isEmpty) {
+            let at = frogPoint(f)
+            func far(_ p: LilyPadSpec) -> Double { hypot(p.x * vw - at.x, p.y * vh - at.y) }
+            if let p = f.perch {
+                stepPose(f, dt)
+                if p.from != nil {
+                    placeHead(f, at.x, at.y)
+                    if t - p.hopStart >= HOP_TIME {
+                        if let pad = p.padId {
+                            sit(f, on: pad, heading: p.heading)
+                            splash(at: padCenter(pad) ?? at, small: true)
+                        } else {
+                            enterWater(f)
+                        }
                     }
-                    if t - p.hopStart >= HOP_TIME { perch(f, on: pad, splash: true) }
-                    continue
-                }
-                guard t >= p.until else { continue }
-                let here = padCenter(p.padId)!
-                let reach = 0.45 * max(vw, vh)
-                let others = pads.filter { $0.id != p.padId && hypot($0.x * vw - here.x, $0.y * vh - here.y) < reach }
-                if !others.isEmpty, h2(f.seed, jsRound(t * 10)) < 0.5 {
-                    p.hopTo = others[Int(h2(f.seed, jsRound(t * 7)) * Double(others.count)) % others.count].id
-                    p.hopStart = t
-                    f.perch = p
-                } else {
-                    leavePad(f)
+                } else if t >= p.until {
+                    let near = freePads().filter { far($0) < 0.45 * max(vw, vh) }
+                    if !near.isEmpty, h2(f.seed, jsRound(t * 10)) < 0.5 {
+                        leap(f, to: near[Int(h2(f.seed, jsRound(t * 7)) * Double(near.count)) % near.count])
+                    } else {
+                        dive(f)
+                    }
                 }
                 continue
             }
-            guard f.seen > 0.05, t > f.perchCooldown, let pad = nearestPad(headX(f), headY(f)) else { continue }
-            let c = (x: pad.x * vw, y: pad.y * vh), r = padRadius(pad)
-            let d = hypot(c.x - headX(f), c.y - headY(f))
-            let homesick = f.isPadFrog && t > f.swimUntil
-            if d < r * 0.8 || (f.isPadFrog && t > f.swimUntil + 25 && d < r * 1.5) {
-                perch(f, on: pad, splash: true)
-            } else if homesick || (d < r * 3 && h2(f.seed, jsRound(t)) < 0.5) {
-                f.seekX = c.x; f.seekY = c.y; f.seekFrom = t; f.seekUntil = t + 1
+            guard f.seen > 0.05, t > f.perchCooldown, f.meal == nil, let pad = freePads().min(by: { far($0) < far($1) }) else { continue }
+            let facing = abs(turnTo(atan2(pad.y * vh - at.y, pad.x * vw - at.x), from: f.a)) < 1.4
+            if facing, (0.9...2.4).contains(far(pad) / padRadius(pad)) {
+                splash(at: at, small: false)
+                leap(f, to: pad)
+            } else {
+                f.seekX = pad.x * vw; f.seekY = pad.y * vh; f.seekFrom = t; f.seekUntil = t + 1
             }
         }
     }
 
-    private func nearestPad(_ x: Double, _ y: Double) -> LilyPadSpec? {
-        pads.min { hypot($0.x * vw - x, $0.y * vh - y) < hypot($1.x * vw - x, $1.y * vh - y) }
+    private func freePads() -> [LilyPadSpec] {
+        let taken = Set(fish.compactMap { $0.perch?.padId })
+        return pads.filter { !taken.contains($0.id) }
     }
 
-    private func perch(_ f: Fish, on pad: LilyPadSpec, splash doSplash: Bool) {
-        f.perch = Perch(padId: pad.id, until: t + 4 + 6 * h2(f.seed, jsRound(t * 3)))
-        f.lastPad = pad.id
+    private func placeHead(_ f: Fish, _ x: Double, _ y: Double) {
+        f.nx = x / max(1, vw)
+        f.ny = y / max(1, vh)
+    }
+
+    private func takeOff(_ f: Fish, padId: UUID?, heading: Double, dive: (x: Double, y: Double) = (0, 0)) {
+        f.perch = Perch(padId: padId, heading: heading, from: frogPoint(f), dive: dive, hopStart: t,
+                        fromPad: f.perch?.padId, fromScale: frogPose(f).scale)
+        f.kick = 1.65
         f.seekUntil = 0
-        let s = sitPoint(f, on: pad.id)
-        f.nx = s.x / max(1, vw)
-        f.ny = s.y / max(1, vh)
-        if doSplash { splash(at: (pad.x * vw, pad.y * vh), small: true) }
     }
 
-    private func leavePad(_ f: Fish) {
-        let from: (x: Double, y: Double) = f.perch.map { sitPoint(f, on: $0.padId) } ?? (headX(f), headY(f))
-        f.perch = nil
-        f.a = h2(f.seed, jsRound(t * 13)) * Double.pi * 2
-        f.nx = from.x / max(1, vw)
-        f.ny = from.y / max(1, vh)
-        for j in 0..<N {
-            f.nodes[j * 2] = Float(-jcos(f.a) * f.seg * Double(j))
-            f.nodes[j * 2 + 1] = Float(-jsin(f.a) * f.seg * Double(j))
+    private func leap(_ f: Fish, to pad: LilyPadSpec) {
+        let p = frogPoint(f)
+        takeOff(f, padId: pad.id, heading: atan2(pad.y * vh - p.y, pad.x * vw - p.x))
+        f.lastPad = pad.id
+    }
+
+    /// Leaps off the pad into open water, as straight ahead as the edges and the other pads allow.
+    private func dive(_ f: Fish) {
+        let L = f.L0 * K, c = f.perch?.padId.flatMap(padCenter) ?? frogPoint(f)
+        var best = (cost: Double.infinity, heading: f.a, x: c.x, y: c.y)
+        for j in 0..<16 {
+            let turn = Double(j) / 16 * Double.pi * 2 - Double.pi, a = f.a + turn
+            let x = c.x + jcos(a) * L * 1.35, y = c.y + jsin(a) * L * 1.35
+            let mx = x - jcos(a) * L * 0.5, my = y - jsin(a) * L * 0.5
+            let blocked = pads.filter { hypot($0.x * vw - mx, $0.y * vh - my) < padRadius($0) + L * 0.4 }.count
+            let outside = x < 0.05 * vw || x > 0.95 * vw || y < 0.12 * vh || y > 0.88 * vh
+            let cost = abs(turn) + Double(blocked) * 4 + (outside ? 20 : 0)
+            if cost < best.cost { best = (cost, a, x, y) }
         }
+        takeOff(f, padId: nil, heading: best.heading, dive: (best.x, best.y))
+    }
+
+    private func sit(_ f: Fish, on padId: UUID, heading: Double) {
+        f.perch = Perch(padId: padId, heading: heading, until: t + 4 + 6 * h2(f.seed, jsRound(t * 3)))
+        f.lastPad = padId
+        let s = frogPoint(f)
+        placeHead(f, s.x, s.y)
+    }
+
+    private func enterWater(_ f: Fish) {
+        let p = frogPoint(f)
+        f.perch = nil
         f.kick = max(f.kick, 1.4)
         f.perchCooldown = t + 6 + 8 * h2(f.seed, jsRound(t * 5))
-        f.swimUntil = t + 5 + 6 * h2(f.seed, jsRound(t * 11))
-        splash(at: from, small: false)
+        splash(at: p, small: false)
     }
 
     private func splash(at p: (x: Double, y: Double), small: Bool) {
@@ -253,7 +351,7 @@ extension Pond {
     }
 
     func drawPads(_ cx: inout Canvas) {
-        guard !pads.isEmpty else { return }
+        guard !pads.isEmpty || fish.contains(where: { $0.perch != nil }) else { return }
         let dpr = self.dpr
         @inline(__always) func snap(_ v: Double) -> Double { jsRound(v * dpr) / dpr }
         let gap = cw * 0.05
@@ -273,7 +371,7 @@ extension Pond {
             cx.rect(snap(x), snap(y), snap(x + cw) - snap(x), snap(y + ch) - snap(y))
         }
         cx.font = "600 \(Int(jsRound(ch * 0.74)))px"
-        let leaf: RGB = P.dark ? [86, 146, 92] : [98, 146, 86]
+        let leaf: RGB = removingPads ? [196, 92, 78] : P.dark ? [86, 146, 92] : [98, 146, 86]
         let rim = mul(leaf, 0.8), white: RGB = [255, 255, 255]
         let alphaBase = P.dark ? 0.86 : 0.92
         let lx = -0.6, ly = -0.8
@@ -289,11 +387,12 @@ extension Pond {
             for (_, cs) in cells { for c in cs where c.cover >= 0.6 { shadow(c.col + 3, c.row + 2, P.dark ? 0.5 : 0.2) } }
         }
         for (pad, cs) in cells {
+            let shaded = 1 - 0.38 * (fish.compactMap(\.perch).map { weight($0, on: pad.id) }.max() ?? 0)
             for c in cs {
                 let x = Double(c.col) * cw + cw / 2, y = Double(c.row) * ch + ch / 2
                 let nz = 1 - 0.35 * c.d * c.d
                 let gl = sstep(0.62, 0.96, caus(x, y)) * nz
-                let lit = clamp(0.8 + 0.22 * nz + 0.2 * (c.rx * c.d * 0.6 * lx + c.ry * c.d * 0.6 * ly) + 0.3 * gl, 0.62, 1.3)
+                let lit = shaded * clamp(0.8 + 0.22 * nz + 0.2 * (c.rx * c.d * 0.6 * lx + c.ry * c.d * 0.6 * ly) + 0.3 * gl, 0.62, 1.3)
                 let vein = abs(jsin(c.ang * 3.5)) < 0.16 && c.d > 0.18 && c.d < 0.88
                 let base = c.d > 0.86 ? rim : leaf
                 let tA = (c.cover >= 0.6 ? 1 : c.cover * 1.4) * alphaBase
@@ -318,7 +417,8 @@ extension Pond {
             if padStyle == .bloom, Int(stableSeed(pad.id)) % 2 == 0 { drawBloom(pad, tile: tile, glyph: glyph) }
             if padStyle == .ripple { drawRipple(pad, glyph: glyph) }
         }
-        for f in fish where f.perch != nil && f.seen > 0.05 { drawFrog(f, tile: tile, glyph: glyph, shadow: shadow) }
+        var sm = Sampler()
+        for f in fish where f.perch != nil && f.seen > 0.05 { drawPerched(f, &sm, &cx) }
     }
 
     private func drawBloom(_ pad: LilyPadSpec, tile: (Int, Int, RGB, Double) -> Void, glyph: (Int, Int, String, RGB, Double) -> Void) {
@@ -345,42 +445,42 @@ extension Pond {
         }
     }
 
-    private func drawFrog(_ f: Fish, tile: (Int, Int, RGB, Double) -> Void, glyph: (Int, Int, String, RGB, Double) -> Void, shadow: (Int, Int, Double) -> Void) {
-        let p = frogPoint(f)
-        let Kc = f.spec.resolvedScheme(in: P)
-        let c = Int((p.x / cw).rounded(.down)), groundR = Int((p.y / ch).rounded(.down))
-        let r = Int(((p.y - p.lift * ch * 2.2) / ch).rounded(.down))
-        let hop = f.perch?.hopTo != nil
-        let big = frogStyle != .small
-        let body: RGB = frogStyle == .bright ? [178, 216, 94] : mul(mixC(Kc.white, [214, 222, 120], 0.5), 1.12)
-        let spot: RGB = frogStyle == .bright ? [58, 104, 50] : mul(Kc.black, 1.4)
-        let rows: [String] = big
-            ? (hop ? [" e e ", "lbsbl", "/   \\"] : [" ebe ", "lbsbl", " ^ ^ "])
-            : (hop ? ["ebe", "/s\\"] : ["ebe", "lsl"])
-        let w = rows[0].count, top = r - rows.count + 1
-        for (dr, line) in rows.enumerated() {
-            for (dc, k) in line.enumerated() where k != " " {
-                shadow(c - w / 2 + dc + 1, groundR - rows.count + 2 + dr, P.dark ? 0.45 : 0.18)
+    /// Draws a frog that is out of the water over the pads, with the same cells `rasterize` makes for a swimming fish.
+    private func drawPerched(_ f: Fish, _ sm: inout Sampler, _ cx: inout Canvas) {
+        let water = touched
+        for i in water { tileA[i] = 0; glyphA[i] = 0 }
+        touched.removeAll(keepingCapacity: true)
+        shade.update(repeating: 0, count: nCells)
+        rasterize(f, &sm) { _, _ in 1 }
+        let edge: Float = P.dark ? 0.6 : 0.34
+        for i in touched {
+            let c = i % cols, r = i / cols
+            for (dc, dr) in [(-1, 0), (1, 0), (0, -1), (0, 1)] where c + dc >= 0 && c + dc < cols && r + dr >= 0 && r + dr < rows {
+                shade[i + dr * cols + dc] = max(shade[i + dr * cols + dc], edge)
             }
         }
-        for (dr, line) in rows.enumerated() {
-            for (dc, k) in line.enumerated() where k != " " {
-                let col = c - w / 2 + dc
-                switch k {
-                case "e":
-                    tile(col, top + dr, mul(P.eye, 1.0), 0.95)
-                    glyph(col, top + dr, "o", Kc.white, 0.95)
-                case "b", "s":
-                    let base = k == "s" ? spot : body
-                    tile(col, top + dr, base, 0.92)
-                    glyph(col, top + dr, k == "s" ? "#" : "=", mul(base, P.dark ? 0.55 : 0.5), 0.62)
-                case "l":
-                    tile(col, top + dr, mul(body, 0.85), 0.9)
-                    glyph(col, top + dr, dc < w / 2 ? "(" : ")", mul(Kc.fin, P.dark ? 1.1 : 0.8), 0.7)
-                default:
-                    glyph(col, top + dr, String(k), mul(Kc.fin, P.dark ? 1.2 : 0.7), 0.8)
-                }
-            }
+        let dpr = self.dpr, gap = cw * 0.05
+        @inline(__always) func snap(_ v: Double) -> Double { jsRound(v * dpr) / dpr }
+        cx.fill = P.dark ? 0 : pack(mul(P.water, 0.55))
+        for i in 0..<nCells where shade[i] > 0 {
+            let x = Double(i % cols) * cw, y = Double(i / cols) * ch
+            cx.setAlpha(Double(shade[i])); cx.rect(snap(x), snap(y), snap(x + cw) - snap(x), snap(y + ch) - snap(y))
         }
+        for i in touched {
+            let x = Double(i % cols) * cw, y = Double(i / cols) * ch, x0 = snap(x + gap), y0 = snap(y + gap)
+            if tileA[i] > 0 {
+                let a = Double(tileA[i]), solid = a > 0.5, c = tileRGB[i]
+                let rgb: RGB = [Double(c >> 16 & 255), Double(c >> 8 & 255), Double(c & 255)]
+                cx.fill = solid ? pack(mixC(P.water, rgb, a)) : c
+                cx.setAlpha(solid ? 1 : a)
+                cx.rect(x0, y0, snap(x + cw - gap) - x0, snap(y + ch - gap) - y0)
+            }
+            if glyphA[i] > 0, glyphCode[i] != 32 {
+                cx.fill = glyphRGB[i]; cx.setAlpha(Double(glyphA[i]))
+                cx.text(String(UnicodeScalar(glyphCode[i])!), x + cw / 2, y + ch / 2)
+            }
+            tileA[i] = 0; glyphA[i] = 0; tintA[i] = 0
+        }
+        touched = water
     }
 }
