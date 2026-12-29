@@ -27,6 +27,43 @@ func registerLilyPads() {
         expect(state.addLilyPad(screen: 1, using: &rng) != nil, "another screen has its own cap")
     }
 
+    check("pads-spread-over-every-screen") {
+        let laptop = 1680.0 * 1050, wide = 3440.0 * 1440
+        for seed in 1...20 {
+            var rng = SeededRNG(state: UInt64(seed)), state = SavedPondState.empty()
+            func on(_ s: Int) -> Int { state.lilyPads.filter { $0.screen == s }.count }
+            state.addLilyPad(areas: [laptop, wide], using: &rng)
+            state.addLilyPad(areas: [laptop, wide], using: &rng)
+            expect(on(0) == 1 && on(1) == 1, "two pads go on two screens")
+            for _ in 0..<11 { state.addLilyPad(areas: [laptop, wide], using: &rng) }
+            expect(on(0) >= 3 && on(1) > on(0), "the bigger screen gets more: \(on(0)) and \(on(1))")
+            for _ in 0..<20 { state.addLilyPad(areas: [laptop, wide], using: &rng) }
+            expect(on(0) == 12 && on(1) == 12, "both screens fill up: \(on(0)) and \(on(1))")
+        }
+    }
+
+    check("crowded-pads-spread-once-then-stay") {
+        let areas = [1680.0 * 1050, 3440.0 * 1440]
+        var rng = SeededRNG(state: 9), state = SavedPondState.empty()
+        for _ in 0..<12 { state.addLilyPad(screen: 0, using: &rng) }
+        state.addLilyPad(screen: 1, using: &rng)
+        func on(_ s: Int) -> [LilyPadSpec] { state.lilyPads.filter { $0.screen == s } }
+        let ids = state.lilyPads.map(\.id), frogs = state.frogs
+        expect(!state.spreadLilyPads(areas: [areas[0]], using: &rng), "one screen changes nothing")
+        expect(state.spreadLilyPads(areas: areas, using: &rng), "a second screen spreads the pads")
+        expect(on(0).count >= 3 && on(1).count > on(0).count, "both screens have pads: \(on(0).count) and \(on(1).count)")
+        expect(state.lilyPads.map(\.id) == ids && state.frogs == frogs, "no pad or frog is lost")
+        for s in 0...1 {
+            for (i, a) in on(s).enumerated() { for b in on(s)[(i + 1)...] { expect(hypot(a.x - b.x, a.y - b.y) >= 0.16, "moved pads do not overlap") } }
+        }
+        for pad in on(0) { state.removeLilyPad(pad.id) }
+        let kept = state
+        expect(!state.spreadLilyPads(areas: areas, using: &rng) && state == kept, "a screen cleared by hand stays clear")
+        expect(!state.spreadLilyPads(areas: [areas[0]], using: &rng) && state == kept, "unplugging a screen moves no pads")
+        let back = try JSONDecoder().decode(SavedPondState.self, from: JSONEncoder().encode(state))
+        expect(back == state && back.padScreens == 2, "it remembers after a restart")
+    }
+
     check("frogs-come-with-pads-and-never-exceed-them") {
         var state = SavedPondState.empty()
         var rng = SeededRNG(state: 11)
