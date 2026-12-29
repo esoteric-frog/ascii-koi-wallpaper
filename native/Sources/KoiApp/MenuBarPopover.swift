@@ -103,6 +103,7 @@ final class MenuBarState: ObservableObject {
     @Published var openAtLogin: Bool = false
     @Published var namedFishCount: Int = 0
     @Published var padCount = 0
+    @Published var padLimit = SavedPondState.maxPadsPerScreen
     @Published var anyPads = false
     @Published var removingPads = false
 
@@ -435,7 +436,7 @@ private struct MenuBarPopoverView: View {
     }
 
     private var lilyPadSection: some View {
-        let full = state.padCount >= SavedPondState.maxPadsPerScreen
+        let full = state.padCount >= state.padLimit
         return HStack(spacing: 8) {
             Button {
                 state.onAddLilyPad?()
@@ -446,7 +447,7 @@ private struct MenuBarPopoverView: View {
                     Text("Drop a lily pad")
                         .font(.system(size: 12, weight: .medium))
                     Spacer(minLength: 4)
-                    Text("\(state.padCount) of \(SavedPondState.maxPadsPerScreen)")
+                    Text("\(state.padCount) of \(state.padLimit)")
                         .font(.system(size: 11).monospacedDigit())
                         .foregroundStyle(.secondary)
                 }
@@ -454,7 +455,7 @@ private struct MenuBarPopoverView: View {
             .buttonStyle(TactilePressStyle())
             .disabled(full)
             .opacity(full ? 0.55 : 1)
-            .help(full ? "This screen is full. Remove a pad first." : "Frogs may come with a new pad")
+            .help(full ? "The pond is full. Remove a pad first." : "Frogs may come with a new pad")
 
             Button {
                 if !state.removingPads { onDismiss() }

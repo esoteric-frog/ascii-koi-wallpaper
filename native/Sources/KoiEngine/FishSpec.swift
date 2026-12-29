@@ -739,6 +739,8 @@ public struct SavedPondState: Codable, Equatable, Sendable {
     public var tankedBackgroundSlots: Set<Int>
     public var lilyPads: [LilyPadSpec]
     public var frogs: [FrogSpec]
+    /// The most screens the pads were spread over so far.
+    public var padScreens: Int
 
     public init(
         version: Int = SavedPondState.currentVersion,
@@ -750,7 +752,8 @@ public struct SavedPondState: Codable, Equatable, Sendable {
         nextRareTargetSeconds: Double = 5400,
         tankedBackgroundSlots: Set<Int> = [],
         lilyPads: [LilyPadSpec] = [],
-        frogs: [FrogSpec] = []
+        frogs: [FrogSpec] = [],
+        padScreens: Int = 1
     ) {
         self.version = version
         self.customFish = customFish
@@ -762,6 +765,7 @@ public struct SavedPondState: Codable, Equatable, Sendable {
         self.tankedBackgroundSlots = tankedBackgroundSlots
         self.lilyPads = lilyPads
         self.frogs = frogs
+        self.padScreens = max(1, padScreens)
     }
 
     public init(from decoder: Decoder) throws {
@@ -776,7 +780,8 @@ public struct SavedPondState: Codable, Equatable, Sendable {
             nextRareTargetSeconds: try c.decode(Double.self, forKey: .nextRareTargetSeconds),
             tankedBackgroundSlots: try c.decodeIfPresent(Set<Int>.self, forKey: .tankedBackgroundSlots) ?? [],
             lilyPads: try c.decodeIfPresent([LilyPadSpec].self, forKey: .lilyPads) ?? [],
-            frogs: try c.decodeIfPresent([FrogSpec].self, forKey: .frogs) ?? []
+            frogs: try c.decodeIfPresent([FrogSpec].self, forKey: .frogs) ?? [],
+            padScreens: try c.decodeIfPresent(Int.self, forKey: .padScreens) ?? 1
         )
     }
 

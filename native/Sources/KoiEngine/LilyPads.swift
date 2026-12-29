@@ -70,20 +70,58 @@ extension SavedPondState {
     /// Drops a pad at a random open spot on `screen`; each new pad has an even chance to bring a frog.
     @discardableResult
     public mutating func addLilyPad<R: RandomNumberGenerator>(screen: Int, using rng: inout R) -> LilyPadSpec? {
+        guard let spot = openSpot(on: screen, using: &rng) else { return nil }
+        let pad = LilyPadSpec(x: spot.x, y: spot.y, size: Double.random(in: 4.5...6.5, using: &rng), screen: screen)
+        lilyPads.append(pad)
+        if frogs.count < lilyPads.count, Double.random(in: 0..<1, using: &rng) < 0.5 {
+            frogs.append(FrogSpec(padId: pad.id))
+        }
+        return pad
+    }
+
+    private func openSpot<R: RandomNumberGenerator>(on screen: Int, using rng: inout R) -> (x: Double, y: Double)? {
         let mine = lilyPads.filter { $0.screen == screen }
         guard mine.count < Self.maxPadsPerScreen else { return nil }
         for _ in 0..<80 {
             let x = Double.random(in: 0.1...0.9, using: &rng)
             let y = Double.random(in: 0.22...0.78, using: &rng)
-            guard mine.allSatisfy({ hypot($0.x - x, $0.y - y) >= 0.16 }) else { continue }
-            let pad = LilyPadSpec(x: x, y: y, size: Double.random(in: 4.5...6.5, using: &rng), screen: screen)
-            lilyPads.append(pad)
-            if frogs.count < lilyPads.count, Double.random(in: 0..<1, using: &rng) < 0.5 {
-                frogs.append(FrogSpec(padId: pad.id))
-            }
-            return pad
+            if mine.allSatisfy({ hypot($0.x - x, $0.y - y) >= 0.16 }) { return (x, y) }
         }
         return nil
+    }
+
+    /// The screen for the next pad: an empty one first, then the one with the most water for each pad.
+    private static func roomiest(_ counts: [Int], _ areas: [Double]) -> Int? {
+        areas.indices.filter { counts[$0] < maxPadsPerScreen }
+            .max { a, b in
+                if (counts[a] == 0) != (counts[b] == 0) { return counts[b] == 0 }
+                return areas[a] / Double(counts[a] + 1) < areas[b] / Double(counts[b] + 1)
+            }
+    }
+
+    private func padCounts(_ screens: Int) -> [Int] { (0..<screens).map { s in lilyPads.filter { $0.screen == s }.count } }
+
+    /// Drops a pad on the screen with the most room; `areas` holds the size of each screen.
+    @discardableResult
+    public mutating func addLilyPad<R: RandomNumberGenerator>(areas: [Double], using rng: inout R) -> LilyPadSpec? {
+        Self.roomiest(padCounts(areas.count), areas).flatMap { addLilyPad(screen: $0, using: &rng) }
+    }
+
+    /// Spreads the pads over the screens the first time there are this many. After that a pad stays on its screen,
+    /// so a screen that was cleared by hand stays clear. Returns true when the state changed.
+    public mutating func spreadLilyPads<R: RandomNumberGenerator>(areas: [Double], using rng: inout R) -> Bool {
+        guard areas.count > padScreens else { return false }
+        padScreens = areas.count
+        var want = areas.map { _ in 0 }
+        for _ in lilyPads { if let s = Self.roomiest(want, areas) { want[s] += 1 } }
+        for i in lilyPads.indices.reversed() {
+            let have = padCounts(areas.count), from = lilyPads[i].screen
+            guard from >= areas.count || have[from] > want[from],
+                  let to = areas.indices.first(where: { have[$0] < want[$0] }),
+                  let spot = openSpot(on: to, using: &rng) else { continue }
+            lilyPads[i].screen = to; lilyPads[i].x = spot.x; lilyPads[i].y = spot.y
+        }
+        return true
     }
 
     /// Takes one pad away. Its frogs move to the nearest pad left on that screen, or leave with the last pad.

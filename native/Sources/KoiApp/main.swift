@@ -167,7 +167,8 @@ final class App: NSObject, NSApplicationDelegate {
         s.nameDisplayMode = nameDisplayMode
         s.fps = fps
         s.swim = swim
-        s.padCount = pondState.lilyPads.filter { $0.screen == menuScreenIndex }.count
+        s.padCount = pondState.lilyPads.filter { $0.screen < windows.count }.count
+        s.padLimit = max(1, windows.count) * SavedPondState.maxPadsPerScreen
         s.anyPads = !pondState.lilyPads.isEmpty
         s.removingPads = removingPads
         s.openAtLogin = SMAppService.mainApp.status == .enabled
@@ -217,6 +218,8 @@ final class App: NSObject, NSApplicationDelegate {
             if ProcessInfo.processInfo.environment["KOI_FPS"] != nil { v.onFrame = { [weak self] in self?.count(s) } }
             return (s, w, v)
         }
+        var rng = SystemRandomNumberGenerator()
+        if pondState.spreadLilyPads(areas: screenAreas, using: &rng) { store.save(pondState) }
         syncRosters()
         applyBrowsing()
         for (_, _, v) in windows { v.start() }
@@ -389,7 +392,7 @@ final class App: NSObject, NSApplicationDelegate {
     }
 
     private func showPads(on v: PondView, _ idx: Int) {
-        v.pond.setLilyPads(pondState.lilyPads.filter { $0.screen % windows.count == idx }, frogs: pondState.frogs)
+        v.pond.setLilyPads(pondState.lilyPads.filter { $0.screen == idx }, frogs: pondState.frogs)
     }
 
     /// Saves and shows a pad change; every fish keeps swimming where it is.
@@ -411,16 +414,12 @@ final class App: NSObject, NSApplicationDelegate {
         syncMenuBarState()
     }
 
-    /// The screen that shows the menu bar fish; new pads go there.
-    var menuScreenIndex: Int {
-        let menuScreen = item?.button?.window?.screen
-        return windows.firstIndex(where: { $0.0 == menuScreen }) ?? 0
-    }
+    private var screenAreas: [Double] { windows.map { $0.0.frame.width * $0.0.frame.height } }
 
     func addLilyPad() {
         var rng = SystemRandomNumberGenerator()
         syncCareFromPonds()
-        guard pondState.addLilyPad(screen: menuScreenIndex, using: &rng) != nil else { return }
+        guard pondState.addLilyPad(areas: screenAreas, using: &rng) != nil else { return }
         padsChanged()
     }
 
