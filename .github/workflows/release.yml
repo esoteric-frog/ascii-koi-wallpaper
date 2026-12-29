@@ -22,7 +22,9 @@ jobs:
             store-roundtrip-and-corrupt-fallback \
             species-and-fatness-geometry \
             pond-hit-test-named-fish \
-            name-tag-side-bounds-clear-body
+            name-tag-side-bounds-clear-body \
+            pad \
+            frog
           do
             .build/release/KoiChecks "$check"
           done

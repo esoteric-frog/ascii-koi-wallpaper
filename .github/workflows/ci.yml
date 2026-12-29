@@ -29,7 +29,9 @@ jobs:
             rare-catalog-25-unique \
             rare-catch-and-no-duplicate \
             color-harmony-and-full-randomizer \
-            name-tag-side-bounds-clear-body
+            name-tag-side-bounds-clear-body \
+            pad \
+            frog
           do
             .build/release/KoiChecks "$check"
           done

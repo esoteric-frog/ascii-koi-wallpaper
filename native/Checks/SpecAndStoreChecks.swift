@@ -82,7 +82,7 @@ func registerSpecAndStore() {
             FishSpec.preset(.loach, pattern: .striped, seed: 44),
             FishSpec.preset(.catfish, pattern: .sanke, seed: 55),
         ]
-        pond.loadRoster(custom: specs, backgroundCount: 0, care: [specs[0].id: FishCareState(lastFedAt: 0, hunger: 0, fatness: 0.9)])
+        pond.loadRoster(custom: specs, backgroundSlots: [], care: [specs[0].id: FishCareState(lastFedAt: 0, hunger: 0, fatness: 0.9)])
         pond.advance(0.1)
         _ = pond.render(dim: nil)
         let target = renderer.makeTarget(width: 640, height: 400)
@@ -109,7 +109,7 @@ func registerSpecAndStore() {
         for i in 0..<40 {
             specs.append(FishSpec.preset(.minnow, pattern: .solid, seed: Double(100 + i)))
         }
-        pond.loadRoster(custom: specs, backgroundCount: 0, care: [:])
+        pond.loadRoster(custom: specs, backgroundSlots: [], care: [:])
         pond.advance(0.1)
         let frame = pond.gpuFrame(dim: nil)
         expect(frame.nFish == 41, "gpuFrame packs more than 32 fish (got \(frame.nFish))")
@@ -132,7 +132,7 @@ func registerSpecAndStore() {
         let pond = Pond(width: 800, height: 600, dpr: 1, water: .pond, most: 4)
         let named = FishSpec.defaultKoi(name: "Nori", seed: 7)
         let start: TimeInterval = 1_700_000_000
-        pond.loadRoster(custom: [named], backgroundCount: 1, care: [named.id: FishCareState(lastFedAt: start, hunger: 0.0, fatness: 0.0)])
+        pond.loadRoster(custom: [named], backgroundSlots: [0], care: [named.id: FishCareState(lastFedAt: start, hunger: 0.0, fatness: 0.0)])
 
         pond.applyWallClock(now: start + 12 * 3600)
         let s12 = pond.fishSnapshots().first { $0.id == named.id }!
@@ -142,7 +142,7 @@ func registerSpecAndStore() {
         let sNeg = pond.fishSnapshots().first { $0.id == named.id }!
         expect(!sNeg.hunger.isNaN && sNeg.hunger >= 0 && sNeg.hunger <= 1, "clamped on negative dt")
 
-        pond.loadRoster(custom: [named], backgroundCount: 0, care: [named.id: FishCareState(lastFedAt: start, hunger: 0.0, fatness: 0.0)])
+        pond.loadRoster(custom: [named], backgroundSlots: [], care: [named.id: FishCareState(lastFedAt: start, hunger: 0.0, fatness: 0.0)])
         for _ in 0..<6 { pond.recordNamedMeal(id: named.id, now: start) }
         let sFat = pond.fishSnapshots().first { $0.id == named.id }!
         expect(sFat.fatness >= 0.6, "overfeeding increases fatness: \(sFat.fatness)")
@@ -155,7 +155,7 @@ func registerSpecAndStore() {
     check("pond-hit-test-named-fish") {
         let pond = Pond(width: 800, height: 600, dpr: 1, water: .pond, most: 4)
         let named = FishSpec.defaultKoi(name: "Yuzu", seed: 19)
-        pond.loadRoster(custom: [named], backgroundCount: 0, care: [:])
+        pond.loadRoster(custom: [named], backgroundSlots: [], care: [:])
         let snap = pond.fishSnapshots().first { $0.id == named.id }!
         let hit = pond.hitTest(x: snap.centerX, y: snap.centerY)
         expect(hit?.id == named.id, "hitTest finds fish at center")
@@ -252,7 +252,7 @@ func registerSpecAndStore() {
             FishSpec.preset(.crayfish, pattern: .striped, seed: 304),
             FishSpec.preset(.frog, pattern: .calico, seed: 305),
         ]
-        pond.loadRoster(custom: creatures, backgroundCount: 0, care: [:])
+        pond.loadRoster(custom: creatures, backgroundSlots: [], care: [:])
         pond.advance(0.1)
         // Trigger reactive response right next to the crayfish & frog
         let snap = pond.fishSnapshots().first { $0.species == .crayfish }!
@@ -275,7 +275,7 @@ func registerSpecAndStore() {
 
         // Verify frog hops (bursts forward, then floats slowly between hops)
         let hopPond = Pond(width: 800, height: 600, dpr: 1, water: .pond, most: 4)
-        hopPond.loadRoster(custom: [FishSpec.preset(.frog, pattern: .calico, seed: 77)], backgroundCount: 0, care: [:])
+        hopPond.loadRoster(custom: [FishSpec.preset(.frog, pattern: .calico, seed: 77)], backgroundSlots: [], care: [:])
         var minStep = Double.infinity, maxStep = 0.0
         var prev = hopPond.fishSnapshots()[0]
         for _ in 0..<120 {
@@ -292,7 +292,7 @@ func registerSpecAndStore() {
         let pond = Pond(width: 900, height: 600, dpr: 1, water: .pond, most: 4)
         var koi = FishSpec.defaultKoi(name: "Kiku", seed: 101)
         koi.finStyle = .flowing
-        pond.loadRoster(custom: [koi], backgroundCount: 0, care: [koi.id: FishCareState(lastFedAt: 0, hunger: 0, fatness: 0.7)])
+        pond.loadRoster(custom: [koi], backgroundSlots: [], care: [koi.id: FishCareState(lastFedAt: 0, hunger: 0, fatness: 0.7)])
         for _ in 0..<24 {
             pond.advance(0.15)
             guard let snap = pond.fishSnapshots().first(where: { $0.id == koi.id }) else { continue }

@@ -67,9 +67,25 @@ Open **Pond Studio** (`⌘,`) to design custom fish with a live Metal preview, m
 
 - **10 pond species:** Classic Koi, Fantail Goldfish, Minnow, Loach, Catfish, Pond Turtle, Freshwater Ray, Axolotl, Crayfish, and Pond Frog (with hop bursts and reactive darting).
 - **Deep customization:** Tune length, body width, tail flare, swim speed, fin length (**Short / Standard / Flowing**), barbels, markings (**Kohaku, Sanke, Showa, Tancho, Calico, Striped, Solid**), and custom color harmonies, or hit **Randomize All**.
-- **Multi-monitor roster:** Named and custom fish distribute uniquely across all connected displays so the same named fish never duplicates across screens.
+- **Multi-monitor roster:** Named and custom fish distribute uniquely across all connected displays so the same named fish never duplicates across screens. They swim from one screen to the next where the screens touch.
+- **Tank & swim speed:** Move any fish out of the pond into the **Tank** and back, and set swim speed up to 18x.
 
-### 4. 25 rare trophy visitors & cozy fish care
+### 4. Lily pads & frogs
+
+Drop up to 12 lily pads on each screen from the menu bar. About half of them bring a frog.
+
+<p align="center">
+  <img src="./assets/readme/lily-pads.gif" width="720" alt="A pond frog swims to a lily pad, leaps on, sits with its legs folded, and leaps back into the water while koi swim past.">
+</p>
+
+- **Frogs that hop:** Frogs swim to a free pad, leap on, sit for a while, then hop to another pad or leap back into the water. Frogs you design in Pond Studio do it too.
+- **Remove one pad:** Click **Remove** in the menu bar popover. The pads turn red; click a pad to take it away, and click the water when you are done. **Pond Studio** can clear them all.
+
+<p align="center">
+  <img src="./assets/readme/lily-pad-menu.png" width="312" alt="The top of the menu bar popover with water swatches, Browsing mode, Low power, and the lily pad row: Drop a lily pad, 12 of 12, and a Remove button.">
+</p>
+
+### 5. 25 rare trophy visitors & cozy fish care
 
 - **25 rare visitors:** Sparkling rare species visit the pond on an active-time schedule. Click a rare visitor to catch it, name it, and unlock it in your **Rare Collection** where you can toggle it in or out of your pond anytime.
 - **Cozy hunger & care:** Named fish track wall-clock hunger and overfeeding plumpness in Pond Studio, and you can feed any named fish directly from the **Named Fish** tab.
@@ -116,6 +132,7 @@ open "Koi Wallpaper.app"
 | --- | --- |
 | Feed the koi | Click bare desktop (or enable **Browsing mode** to click over icons) |
 | Name or rename a fish | Double-click any fish |
+| Drop or remove a lily pad | Click koi icon in menu bar -> **Drop a lily pad** or **Remove** |
 | Catch a rare visitor | Click a sparkling rare visitor |
 | Open Pond Studio | Click koi icon in menu bar -> **Pond Studio** (`⌘,`) |
 | Switch water theme | `⌘1` Pond · `⌘2` Black · `⌘3` Light (when popover is open) |

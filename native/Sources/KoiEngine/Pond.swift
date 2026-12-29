@@ -42,6 +42,20 @@ public struct FishSnapshot: Equatable, Sendable {
     public let species: Species
 }
 
+public struct Departure: Sendable {
+    public var spec: FishSpec
+    public var care: FishCareState?
+    public var isCustom: Bool
+    public var movingRight: Bool
+    public var ny: Double
+    public var angle: Double
+
+    public init(spec: FishSpec, care: FishCareState?, isCustom: Bool, movingRight: Bool, ny: Double, angle: Double) {
+        self.spec = spec; self.care = care; self.isCustom = isCustom
+        self.movingRight = movingRight; self.ny = ny; self.angle = angle
+    }
+}
+
 public final class Fish {
     public let id: UUID
     public var spec: FishSpec
@@ -51,6 +65,11 @@ public final class Fish {
     var visitorDir = 1.0
     var lastSparkle = -1.0
     var nextHop = 0.0
+    var departed = false
+    var isPadFrog = false
+    var perch: Perch?
+    var perchCooldown = 0.0
+    var lastPad: UUID?
     var fatness: Double { care?.fatness ?? 0.0 }
 
     var variety: String, colour: String
@@ -176,6 +195,11 @@ public final class Pond {
     /// When the GPU draws the cells, it also writes the tint; the marks read it from here (nCells long).
     public var tintSource: (UnsafePointer<UInt32>, UnsafePointer<Float>)?
     var fish: [Fish] = []
+    var pads: [LilyPadSpec] = []
+    public var padStyle = PadStyle.lit
+    /// Pads turn red while a click on one takes it away.
+    public var removingPads = false
+    var padCellCache: (key: PadCellKey, cells: [(pad: LilyPadSpec, cells: [PadCell])])?
     var rings: [Ring] = [], food: [Pellet] = [], bubbles: [Bubble] = []
     var plan: [(at: Double, fn: () -> Void)] = []
     var planAt = 0
@@ -272,8 +296,6 @@ public final class Pond {
 
     // pond.js:245-333
     func step(_ dt: Double) {
-        let zw = max(1, vw), zh = max(1, vh), k = K
-        let maxTilt = 1.0, yLo = 0.14, yHi = 1 - yLo
         let menu = food.filter { $0.eaten < 0 && t > $0.land - 0.25 && t - $0.land < FLOAT }
         for p in menu { p.claim = 0 }
         let n = count()
@@ -287,124 +309,9 @@ public final class Pond {
                 want = rosterLoaded ? 1 : (bgIdx < n ? 1 : 0)
                 bgIdx += 1
             }
-            f.seen = clamp(f.seen + sign(want - f.seen) * dt * 2, min(f.seen, want), max(f.seen, want))
-            let right = f.isRareVisitor ? (f.visitorDir > 0) : (jcos(f.a) > 0)
-            let base = right ? 0 : Double.pi
-            let rawBeat = 0.5 + 0.5 * jsin(t * 0.45 + f.seed)
-            f.beat = rawBeat
-            if f.spec.species == .frog {
-                if f.nextHop == 0 {
-                    f.nextHop = t + 1.2 + 1.8 * h2(f.seed, 91)
-                }
-                if t >= f.nextHop {
-                    f.kick = max(f.kick, 1.65)
-                    f.rise = min(1.0, f.rise + 0.55)
-                    f.nextHop = t + 2.0 + 1.8 * h2(f.seed, jsRound(t * 10))
-                    if f.seen > 0.1 {
-                        let hx = headX(f), hy = headY(f)
-                        rings.append(Ring(x: hx, y: hy, born: t, k: k * 0.65, small: true, tiny: false))
-                        stamp(hx, hy, 2, 0.5)
-                    }
-                }
-            }
-            var turn = jsin(t * 0.29 + f.seed) * 0.32 + jsin(t * 0.11 + f.seed * 1.7) * 0.22
-            if f.ny < yLo { turn += right ? 0.7 : -0.7 }
-            if f.ny > yHi { turn += right ? -0.7 : 0.7 }
-            let tilt = atan2(jsin(f.a - base), jcos(f.a - base))
-            let tiltCap = f.isRareVisitor ? 0.42 : maxTilt
-            if abs(tilt) > tiltCap { turn -= sign(tilt) * 1.4 }
-            f.turn = lerp(f.turn, turn, min(1, dt * 2))
-            let hx = headX(f), hy = headY(f)
-            var hurry = 1.0
-            f.meal = nil
-            if f.flee > 0.02 {
-                let d = atan2(jsin(f.fleeA - f.a), jcos(f.fleeA - f.a))
-                f.turn = lerp(f.turn, clamp(d * 5, -4, 4), min(1, dt * 8 * f.flee))
-                hurry = 1 + 2.6 * f.flee
-                f.flee *= exp(-1.3 * dt)
-            } else if !f.isRareVisitor, !menu.isEmpty, let p = { f.meal = mealFor(f, menu, hx, hy); return f.meal }() {
-                let dist = hypot(p.x - hx, p.y - hy)
-                let d = atan2(jsin(atan2(p.y - hy, p.x - hx) - f.a), jcos(atan2(p.y - hy, p.x - hx) - f.a))
-                f.turn = lerp(f.turn, clamp(d * 3.6, -3.4, 3.4), min(1, dt * 7))
-                hurry = 1.2 + 1.3 * clamp(dist / (150 * k), 0, 1) * (abs(d) < 1.1 ? 1 : 0.45)
-                f.rise = min(1, f.rise + dt * 1.6)
-            } else if t > f.seekFrom && t < f.seekUntil {
-                if hypot(f.seekX - hx, f.seekY - hy) < 26 * k { f.seekUntil = 0 }
-                else {
-                    let d = atan2(jsin(atan2(f.seekY - hy, f.seekX - hx) - f.a), jcos(atan2(f.seekY - hy, f.seekX - hx) - f.a))
-                    f.turn = lerp(f.turn, clamp(d * 2.6, -2.4, 2.4), min(1, dt * 3))
-                    hurry = 1.4
-                }
-            }
-            if f.meal == nil { f.rise = max(0, f.rise - dt * 0.3) }
-            hurry *= 1 + 0.9 * f.kick
-            f.kick *= exp(-3.5 * dt)
-            f.a += f.turn * dt
-            let baseSpeed: Double
-            if f.spec.species == .frog {
-                let hopMove = 0.12 + 2.15 * f.kick
-                baseSpeed = f.cruise * hopMove * (f.meal != nil ? 1.35 : 1.0)
-            } else {
-                baseSpeed = f.cruise * (0.65 + 0.7 * f.beat) * hurry
-            }
-            let speed: Double
-            if f.spec.name != nil || f.fatness > 0 {
-                let hunger = f.care?.hunger ?? 0
-                let hungerMod = f.meal == nil ? (1.0 - 0.18 * hunger) : (1.0 + 0.18 * hunger)
-                let fatMod = 1.0 - 0.28 * f.fatness
-                speed = baseSpeed * hungerMod * fatMod
-            } else {
-                speed = baseSpeed
-            }
-            let dx = jcos(f.a) * speed * dt, dy = jsin(f.a) * speed * dt
-            if previewCentered {
-                f.a = jsin(t * 0.65) * 0.14
-                f.nx = clamp(0.5 + (f.L0 * k * 0.42) / zw, 0.25, 0.85)
-                f.ny = 0.50
-            } else {
-                f.nx += dx * k / zw
-                f.ny += dy * k / zh
-            }
-            for j in 1..<N {
-                f.nodes[j * 2] = Float(Double(f.nodes[j * 2]) - dx)
-                f.nodes[j * 2 + 1] = Float(Double(f.nodes[j * 2 + 1]) - dy)
-            }
-            var bx = -jcos(f.a), by = -jsin(f.a)
-            for j in 1..<N {
-                let px = Double(f.nodes[(j - 1) * 2]), py = Double(f.nodes[(j - 1) * 2 + 1])
-                var vx = Double(f.nodes[j * 2]) - px, vy = Double(f.nodes[j * 2 + 1]) - py
-                var d = hypot(vx, vy); if d == 0 { d = 1 }
-                vx /= d; vy /= d
-                let bend = atan2(bx * vy - by * vx, bx * vx + by * vy)
-                if abs(bend) > BEND {
-                    let r = sign(bend) * BEND, c = jcos(r), s = jsin(r)
-                    vx = bx * c - by * s; vy = bx * s + by * c
-                }
-                f.nodes[j * 2] = Float(px + vx * f.seg); f.nodes[j * 2 + 1] = Float(py + vy * f.seg)
-                bx = vx; by = vy
-            }
-            f.phase += dt * (2.6 + 5 * f.beat) * (1 + 0.6 * f.kick) * f.spec.species.profile.waveFreq
-            let m = (f.L0 * k * 1.45) / zw
-            if f.isRareVisitor {
-                if (f.visitorDir > 0 && f.nx > 1 + m + 0.05) || (f.visitorDir < 0 && f.nx < -m - 0.05) {
-                    expiredVisitors.append(f.id)
-                }
-                if f.seen > 0 && t - f.lastSparkle > 0.35 && h2(f.seed, jsRound(t * 10)) < 0.35 {
-                    f.lastSparkle = t
-                    bubbles.append(Bubble(x: headX(f) + Double(f.nodes[6]) * k, y: headY(f) + Double(f.nodes[7]) * k, born: t))
-                }
-            } else {
-                if f.nx > 1 + m { f.nx = -m }
-                if f.nx < -m { f.nx = 1 + m }
-            }
-            if let meal = f.meal, hypot(meal.x - headX(f), meal.y - headY(f)) < 14 * k { eat(meal, f) }
-            if f.seen > 0 {
-                let tc = Int(((headX(f) + Double(f.nodes[(N - 1) * 2]) * k) / cw).rounded(.down))
-                let tr = Int(((headY(f) + Double(f.nodes[(N - 1) * 2 + 1]) * k) / ch).rounded(.down))
-                if tc >= 0 && tr >= 0 && tc < cols && tr < rows {
-                    let i = tr * cols + tc
-                    wake[i] = Float(min(1, Double(wake[i]) + 0.18 * f.beat * dt * 30))
-                }
+            let subs = f.spec.swimSpeed > 2 ? Int((f.spec.swimSpeed / 2).rounded(.up)) : 1
+            for s in 0..<subs where !f.departed {
+                stepFish(f, dt / Double(subs), firstSub: s == 0, want: want, menu: menu, expired: &expiredVisitors)
             }
         }
         if !expiredVisitors.isEmpty {
@@ -421,6 +328,140 @@ public final class Pond {
                 }
         }
         swap(&wake, &wakeTmp)
+    }
+
+    private func stepFish(_ f: Fish, _ dt: Double, firstSub: Bool, want: Double, menu: [Pellet], expired expiredVisitors: inout [UUID]) {
+        let zw = max(1, vw), zh = max(1, vh), k = K
+        let maxTilt = 1.0, yLo = 0.14, yHi = 1 - yLo
+        f.seen = clamp(f.seen + sign(want - f.seen) * dt * 2, min(f.seen, want), max(f.seen, want))
+        if f.perch != nil { return }
+        let right = f.isRareVisitor ? (f.visitorDir > 0) : (jcos(f.a) > 0)
+        let base = right ? 0 : Double.pi
+        let rawBeat = 0.5 + 0.5 * jsin(t * 0.45 + f.seed)
+        f.beat = rawBeat
+        if f.spec.species == .frog {
+            if f.nextHop == 0 {
+                f.nextHop = t + 1.2 + 1.8 * h2(f.seed, 91)
+            }
+            if t >= f.nextHop {
+                f.kick = max(f.kick, 1.65)
+                f.rise = min(1.0, f.rise + 0.55)
+                f.nextHop = t + 2.0 + 1.8 * h2(f.seed, jsRound(t * 10))
+                if f.seen > 0.1 {
+                    let hx = headX(f), hy = headY(f)
+                    rings.append(Ring(x: hx, y: hy, born: t, k: k * 0.65, small: true, tiny: false))
+                    stamp(hx, hy, 2, 0.5)
+                }
+            }
+        }
+        var turn = jsin(t * 0.29 + f.seed) * 0.32 + jsin(t * 0.11 + f.seed * 1.7) * 0.22
+        let edgePull = 0.7 * max(1, f.spec.swimSpeed / 2)
+        if f.ny < yLo { turn += right ? edgePull : -edgePull }
+        if f.ny > yHi { turn += right ? -edgePull : edgePull }
+        let tilt = atan2(jsin(f.a - base), jcos(f.a - base))
+        let tiltCap = f.isRareVisitor ? 0.42 : maxTilt
+        if abs(tilt) > tiltCap { turn -= sign(tilt) * 1.4 }
+        f.turn = lerp(f.turn, turn, min(1, dt * 2))
+        let hx = headX(f), hy = headY(f)
+        var hurry = 1.0
+        let carried = firstSub ? nil : f.meal.flatMap { $0.eaten < 0 ? $0 : nil }
+        f.meal = nil
+        if f.flee > 0.02 {
+            let d = atan2(jsin(f.fleeA - f.a), jcos(f.fleeA - f.a))
+            f.turn = lerp(f.turn, clamp(d * 5, -4, 4), min(1, dt * 8 * f.flee))
+            hurry = 1 + 2.6 * f.flee
+            f.flee *= exp(-1.3 * dt)
+        } else if !f.isRareVisitor, !menu.isEmpty, let p = { f.meal = firstSub ? mealFor(f, menu, hx, hy) : carried; return f.meal }() {
+            let dist = hypot(p.x - hx, p.y - hy)
+            let d = atan2(jsin(atan2(p.y - hy, p.x - hx) - f.a), jcos(atan2(p.y - hy, p.x - hx) - f.a))
+            f.turn = lerp(f.turn, clamp(d * 3.6, -3.4, 3.4), min(1, dt * 7))
+            hurry = 1.2 + 1.3 * clamp(dist / (150 * k), 0, 1) * (abs(d) < 1.1 ? 1 : 0.45)
+            f.rise = min(1, f.rise + dt * 1.6)
+        } else if t > f.seekFrom && t < f.seekUntil {
+            if hypot(f.seekX - hx, f.seekY - hy) < 26 * k { f.seekUntil = 0 }
+            else {
+                let d = atan2(jsin(atan2(f.seekY - hy, f.seekX - hx) - f.a), jcos(atan2(f.seekY - hy, f.seekX - hx) - f.a))
+                f.turn = lerp(f.turn, clamp(d * 2.6, -2.4, 2.4), min(1, dt * 3))
+                hurry = 1.4
+            }
+        }
+        if f.meal == nil { f.rise = max(0, f.rise - dt * 0.3) }
+        hurry *= 1 + 0.9 * f.kick
+        f.kick *= exp(-3.5 * dt)
+        f.a += f.turn * dt
+        let baseSpeed: Double
+        if f.spec.species == .frog {
+            let hopMove = 0.12 + 2.15 * f.kick
+            baseSpeed = f.cruise * hopMove * (f.meal != nil ? 1.35 : 1.0)
+        } else {
+            baseSpeed = f.cruise * (0.65 + 0.7 * f.beat) * hurry
+        }
+        let speed: Double
+        if f.spec.name != nil || f.fatness > 0 {
+            let hunger = f.care?.hunger ?? 0
+            let hungerMod = f.meal == nil ? (1.0 - 0.18 * hunger) : (1.0 + 0.18 * hunger)
+            let fatMod = 1.0 - 0.28 * f.fatness
+            speed = baseSpeed * hungerMod * fatMod
+        } else {
+            speed = baseSpeed
+        }
+        let dx = jcos(f.a) * speed * dt, dy = jsin(f.a) * speed * dt
+        if previewCentered {
+            f.a = jsin(t * 0.65) * 0.14
+            f.nx = clamp(0.5 + (f.L0 * k * 0.42) / zw, 0.25, 0.85)
+            f.ny = 0.50
+        } else {
+            f.nx += dx * k / zw
+            f.ny += dy * k / zh
+            if f.spec.swimSpeed > 2 {
+                if f.ny < 0.04 { f.ny = 0.04; f.a = -f.a } else if f.ny > 0.96 { f.ny = 0.96; f.a = -f.a }
+            }
+        }
+        for j in 1..<N {
+            f.nodes[j * 2] = Float(Double(f.nodes[j * 2]) - dx)
+            f.nodes[j * 2 + 1] = Float(Double(f.nodes[j * 2 + 1]) - dy)
+        }
+        var bx = -jcos(f.a), by = -jsin(f.a)
+        for j in 1..<N {
+            let px = Double(f.nodes[(j - 1) * 2]), py = Double(f.nodes[(j - 1) * 2 + 1])
+            var vx = Double(f.nodes[j * 2]) - px, vy = Double(f.nodes[j * 2 + 1]) - py
+            var d = hypot(vx, vy); if d == 0 { d = 1 }
+            vx /= d; vy /= d
+            let bend = atan2(bx * vy - by * vx, bx * vx + by * vy)
+            if abs(bend) > BEND {
+                let r = sign(bend) * BEND, c = jcos(r), s = jsin(r)
+                vx = bx * c - by * s; vy = bx * s + by * c
+            }
+            f.nodes[j * 2] = Float(px + vx * f.seg); f.nodes[j * 2 + 1] = Float(py + vy * f.seg)
+            bx = vx; by = vy
+        }
+        f.phase += dt * (2.6 + 5 * f.beat) * (1 + 0.6 * f.kick) * f.spec.species.profile.waveFreq
+        let m = (f.L0 * k * 1.45) / zw
+        if f.isRareVisitor {
+            if (f.visitorDir > 0 && f.nx > 1 + m + 0.05) || (f.visitorDir < 0 && f.nx < -m - 0.05) {
+                expiredVisitors.append(f.id)
+            }
+            if f.seen > 0 && t - f.lastSparkle > 0.35 && h2(f.seed, jsRound(t * 10)) < 0.35 {
+                f.lastSparkle = t
+                bubbles.append(Bubble(x: headX(f) + Double(f.nodes[6]) * k, y: headY(f) + Double(f.nodes[7]) * k, born: t))
+            }
+        } else {
+            let gone = (f.L0 * k) / zw
+            let heading = jcos(f.a)
+            if f.nx > 1 + gone, heading > 0, depart(f, movingRight: true) { expiredVisitors.append(f.id); return }
+            if f.nx < -gone, heading < 0, depart(f, movingRight: false) { expiredVisitors.append(f.id); return }
+            if f.nx > 1 + m { f.nx = -m }
+            if f.nx < -m { f.nx = 1 + m }
+        }
+        if let meal = f.meal, hypot(meal.x - headX(f), meal.y - headY(f)) < 14 * k { eat(meal, f) }
+        if f.seen > 0 {
+            let tc = Int(((headX(f) + Double(f.nodes[(N - 1) * 2]) * k) / cw).rounded(.down))
+            let tr = Int(((headY(f) + Double(f.nodes[(N - 1) * 2 + 1]) * k) / ch).rounded(.down))
+            if tc >= 0 && tr >= 0 && tc < cols && tr < rows {
+                let i = tr * cols + tc
+                wake[i] = Float(min(1, Double(wake[i]) + 0.18 * f.beat * dt * 30))
+            }
+        }
     }
 
     // pond.js:622-638
@@ -535,6 +576,7 @@ public final class Pond {
     public func advance(_ dt: Double) {
         t += dt
         step(dt)
+        stepPerches(dt)
         stepRings()
         stepFood(dt)
     }
@@ -620,7 +662,39 @@ public final class Pond {
         }
     }
 
-    public func loadRoster(custom: [FishSpec], backgroundCount: Int, care: [UUID: FishCareState]) {
+    /// Asked when a fish's tail leaves the left or right edge. Return true when another screen takes it.
+    public var onDepart: ((Departure) -> Bool)?
+
+    private func depart(_ f: Fish, movingRight: Bool) -> Bool {
+        guard f.isCustom, !f.isPadFrog, let onDepart, onDepart(Departure(spec: f.spec, care: f.care, isCustom: f.isCustom, movingRight: movingRight, ny: f.ny, angle: f.a)) else { return false }
+        f.departed = true
+        return true
+    }
+
+    /// Places a fish that swam in from a neighbouring screen, head on the entry edge.
+    public func arrive(_ d: Departure) {
+        guard !fish.contains(where: { $0.id == d.spec.id }) else { return }
+        let f = Fish(spec: d.spec, index: fish.count, care: d.care)
+        f.isCustom = d.isCustom
+        f.seen = 1
+        f.a = d.angle
+        f.nx = d.movingRight ? 0 : 1
+        f.ny = clamp(d.ny, 0.04, 0.96)
+        for j in 0..<N {
+            f.nodes[j * 2] = Float(-jcos(f.a) * f.seg * Double(j))
+            f.nodes[j * 2 + 1] = Float(-jsin(f.a) * f.seg * Double(j))
+        }
+        if let c = d.care { lastClockByFish[f.id] = currentWallNow ?? c.lastFedAt }
+        fish.append(f)
+    }
+
+    public static func backgroundSpec(for slot: Int) -> FishSpec {
+        var spec = backgroundCreatureSpec(for: slot) ?? Fish(slot).spec
+        spec.id = UUID(uuid: (0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xB6, UInt8(clamping: slot)))
+        return spec
+    }
+
+    public func loadRoster(custom: [FishSpec], backgroundSlots: [Int], care: [UUID: FishCareState]) {
         rosterLoaded = true
         lastClockByFish.removeAll()
         let activeVisitors = fish.filter(\.isRareVisitor)
@@ -631,11 +705,11 @@ public final class Pond {
             let f = Fish(spec: spec, index: idx, care: c, isRareVisitor: false)
             f.isCustom = true
             f.seen = 1
-            if let c { lastClockByFish[f.id] = c.lastFedAt }
+            if let c { lastClockByFish[f.id] = currentWallNow ?? c.lastFedAt }
             next.append(f)
             idx += 1
         }
-        for i in 0..<max(0, backgroundCount) {
+        for i in backgroundSlots where i >= 0 {
             let f: Fish
             if let bgSpec = Pond.backgroundCreatureSpec(for: i) {
                 f = Fish(spec: bgSpec, index: i, care: nil, isRareVisitor: false)
@@ -668,7 +742,7 @@ public final class Pond {
             f.seen = 1
             return
         }
-        loadRoster(custom: [spec], backgroundCount: 0, care: [:])
+        loadRoster(custom: [spec], backgroundSlots: [], care: [:])
         if let f = fish.first {
             f.a = 0
             f.depth = 0.88
@@ -737,7 +811,7 @@ public final class Pond {
     }
 
     public func hitTest(x: Double, y: Double, radiusPad: Double = 18) -> FishSnapshot? {
-        let visible = fish.filter { $0.seen > 0.05 }
+        let visible = fish.filter { $0.seen > 0.05 && !$0.isPadFrog }
         let ordered = visible.sorted { a, b in
             if a.isRareVisitor != b.isRareVisitor { return a.isRareVisitor && !b.isRareVisitor }
             return a.depth > b.depth

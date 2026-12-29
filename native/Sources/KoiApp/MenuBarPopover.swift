@@ -1,4 +1,5 @@
 import AppKit
+import KoiEngine
 import SwiftUI
 
 /// Renders a crisp monochrome koi silhouette template image for the macOS menu bar.
@@ -101,6 +102,9 @@ final class MenuBarState: ObservableObject {
     @Published var swim: Int = 0
     @Published var openAtLogin: Bool = false
     @Published var namedFishCount: Int = 0
+    @Published var padCount = 0
+    @Published var anyPads = false
+    @Published var removingPads = false
 
     var onOpenStudio: (() -> Void)?
     var onSelectWater: ((String) -> Void)?
@@ -109,6 +113,8 @@ final class MenuBarState: ObservableObject {
     var onSelectNameMode: ((NameDisplayMode) -> Void)?
     var onSelectFps: ((Int) -> Void)?
     var onSelectSwim: ((Int) -> Void)?
+    var onAddLilyPad: (() -> Void)?
+    var onToggleRemovePads: (() -> Void)?
     var onToggleLogin: (() -> Void)?
     var onReload: (() -> Void)?
     var onQuit: (() -> Void)?
@@ -128,7 +134,7 @@ final class MenuBarPopoverController: NSObject, NSPopoverDelegate {
         var dismissHandler: (() -> Void)?
         let root = MenuBarPopoverView(state: state, onDismiss: { dismissHandler?() })
         let hosting = NSHostingController(rootView: root)
-        hosting.sizingOptions = [.preferredContentSize]
+        hosting.sizingOptions = []
         self.hosting = hosting
         super.init()
 
@@ -142,6 +148,7 @@ final class MenuBarPopoverController: NSObject, NSPopoverDelegate {
     }
 
     var isShown: Bool { popover.isShown }
+    var windowFrame: NSRect? { popover.contentViewController?.view.window?.frame }
 
     func toggle(relativeTo button: NSStatusBarButton) {
         if popover.isShown {
@@ -163,13 +170,10 @@ final class MenuBarPopoverController: NSObject, NSPopoverDelegate {
     }
 
     private func updateContentSize(for screen: NSScreen?) {
-        hosting.view.frame = NSRect(x: 0, y: 0, width: Self.popoverWidth, height: 10)
-        hosting.view.layoutSubtreeIfNeeded()
-        let fitting = hosting.view.fittingSize
+        let fitting = hosting.sizeThatFits(in: NSSize(width: Self.popoverWidth, height: .greatestFiniteMagnitude))
         let maxH = ((screen ?? NSScreen.main)?.visibleFrame.height ?? 720) - 24
         let height = min(max(200, ceil(fitting.height)), max(200, floor(maxH)))
         let size = NSSize(width: Self.popoverWidth, height: height)
-        hosting.preferredContentSize = size
         popover.contentSize = size
     }
 
@@ -304,6 +308,7 @@ private struct MenuBarPopoverView: View {
             headerSection
             waterSection
             modeTilesSection
+            lilyPadSection
             settingsCardSection
             footerSection
         }
@@ -427,6 +432,55 @@ private struct MenuBarPopoverView: View {
                 }
             }
         }
+    }
+
+    private var lilyPadSection: some View {
+        let full = state.padCount >= SavedPondState.maxPadsPerScreen
+        return HStack(spacing: 8) {
+            Button {
+                state.onAddLilyPad?()
+            } label: {
+                padCard {
+                    Image(systemName: "leaf.circle.fill")
+                        .foregroundStyle(Color(red: 0.36, green: 0.66, blue: 0.40))
+                    Text("Drop a lily pad")
+                        .font(.system(size: 12, weight: .medium))
+                    Spacer(minLength: 4)
+                    Text("\(state.padCount) of \(SavedPondState.maxPadsPerScreen)")
+                        .font(.system(size: 11).monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .buttonStyle(TactilePressStyle())
+            .disabled(full)
+            .opacity(full ? 0.55 : 1)
+            .help(full ? "This screen is full. Remove a pad first." : "Frogs may come with a new pad")
+
+            Button {
+                if !state.removingPads { onDismiss() }
+                state.onToggleRemovePads?()
+            } label: {
+                padCard {
+                    Text(state.removingPads ? "Done" : "Remove")
+                        .font(.system(size: 12, weight: .medium))
+                }
+            }
+            .buttonStyle(TactilePressStyle())
+            .disabled(!state.anyPads)
+            .opacity(state.anyPads ? 1 : 0.55)
+            .fixedSize(horizontal: true, vertical: false)
+            .help("Pads turn red. Click a pad to remove it. Click the water to stop.")
+            .accessibilityLabel(state.removingPads ? "Stop removing lily pads" : "Remove lily pads")
+        }
+    }
+
+    private func padCard<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+        HStack(spacing: 8, content: content)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 9)
+            .background(cardFill, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(cardBorder, lineWidth: 1))
+            .contentShape(Rectangle())
     }
 
     // MARK: Grouped Settings Card

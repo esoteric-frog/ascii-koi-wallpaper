@@ -581,7 +581,7 @@ public struct FishSpec: Codable, Equatable, Identifiable, Sendable {
     public var rareId: String?
     public var shimmer: Bool
     public var translucent: Bool
-    /// For caught rare trophies: whether this fish is currently swimming in the pond or resting in Collection.
+    /// False while the fish is in the tank (off the desktop, shown in the Studio Tank tab).
     public var inPond: Bool
 
     public init(
@@ -614,7 +614,7 @@ public struct FishSpec: Codable, Equatable, Identifiable, Sendable {
         self.widthScale = clamp(widthScale, 0.55, 1.75)
         self.tailFlare = clamp(tailFlare, 0.60, 1.95)
         self.hasBarbels = hasBarbels
-        self.swimSpeed = clamp(swimSpeed, 0.45, 2.0)
+        self.swimSpeed = clamp(swimSpeed, FishSpec.speedRange.lowerBound, FishSpec.speedRange.upperBound)
         self.palettePreset = palettePreset
         self.baseColor = baseColor
         self.accentColor = accentColor
@@ -625,6 +625,8 @@ public struct FishSpec: Codable, Equatable, Identifiable, Sendable {
         self.translucent = translucent
         self.inPond = inPond
     }
+
+    public static let speedRange = 0.45...18.0
 
     public static func defaultKoi(name: String? = nil, seed: Double = 13) -> FishSpec {
         FishSpec(
@@ -734,6 +736,9 @@ public struct SavedPondState: Codable, Equatable, Sendable {
     public var careByFishId: [UUID: FishCareState]
     public var activeSecondsSinceRare: Double
     public var nextRareTargetSeconds: Double
+    public var tankedBackgroundSlots: Set<Int>
+    public var lilyPads: [LilyPadSpec]
+    public var frogs: [FrogSpec]
 
     public init(
         version: Int = SavedPondState.currentVersion,
@@ -742,7 +747,10 @@ public struct SavedPondState: Codable, Equatable, Sendable {
         backgroundFishCount: Int = 10,
         careByFishId: [UUID: FishCareState] = [:],
         activeSecondsSinceRare: Double = 0,
-        nextRareTargetSeconds: Double = 5400
+        nextRareTargetSeconds: Double = 5400,
+        tankedBackgroundSlots: Set<Int> = [],
+        lilyPads: [LilyPadSpec] = [],
+        frogs: [FrogSpec] = []
     ) {
         self.version = version
         self.customFish = customFish
@@ -751,6 +759,72 @@ public struct SavedPondState: Codable, Equatable, Sendable {
         self.careByFishId = careByFishId
         self.activeSecondsSinceRare = max(0, activeSecondsSinceRare)
         self.nextRareTargetSeconds = max(5, nextRareTargetSeconds)
+        self.tankedBackgroundSlots = tankedBackgroundSlots
+        self.lilyPads = lilyPads
+        self.frogs = frogs
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            version: try c.decode(Int.self, forKey: .version),
+            customFish: try c.decode([FishSpec].self, forKey: .customFish),
+            caughtRare: try c.decode([String: CaughtRareRecord].self, forKey: .caughtRare),
+            backgroundFishCount: try c.decode(Int.self, forKey: .backgroundFishCount),
+            careByFishId: try c.decode([UUID: FishCareState].self, forKey: .careByFishId),
+            activeSecondsSinceRare: try c.decode(Double.self, forKey: .activeSecondsSinceRare),
+            nextRareTargetSeconds: try c.decode(Double.self, forKey: .nextRareTargetSeconds),
+            tankedBackgroundSlots: try c.decodeIfPresent(Set<Int>.self, forKey: .tankedBackgroundSlots) ?? [],
+            lilyPads: try c.decodeIfPresent([LilyPadSpec].self, forKey: .lilyPads) ?? [],
+            frogs: try c.decodeIfPresent([FrogSpec].self, forKey: .frogs) ?? []
+        )
+    }
+
+    public var tankedFish: [FishSpec] { customFish.filter { !$0.inPond } }
+
+    public var visibleBackgroundSlots: [Int] {
+        (0..<backgroundFishCount).filter { !tankedBackgroundSlots.contains($0) }
+    }
+
+    public mutating func setTanked(_ id: UUID, _ tanked: Bool) {
+        guard let i = customFish.firstIndex(where: { $0.id == id }) else { return }
+        customFish[i].inPond = !tanked
+    }
+
+    /// Moves background slot `slot` into the tank as a saved fish with the same look.
+    @discardableResult
+    public mutating func tankBackground(slot: Int) -> FishSpec? {
+        guard visibleBackgroundSlots.contains(slot) else { return nil }
+        var spec = Pond.backgroundSpec(for: slot)
+        spec.id = UUID()
+        spec.inPond = false
+        customFish.append(spec)
+        tankedBackgroundSlots.insert(slot)
+        return spec
+    }
+
+    /// Names the fish double-clicked in `pond`. A saved fish may have swum to another screen while the name was typed.
+    public mutating func nameFish(_ id: UUID, _ name: String?, clickedIn pond: Pond, ponds: [Pond]) {
+        if customFish.contains(where: { $0.id == id }) {
+            renameFish(id, to: name, in: ponds)
+        } else if let spec = pond.nameFish(id: id, name: name), spec.name != nil {
+            addCustomFish(spec)
+        }
+    }
+
+    /// Renames a saved fish in the saved list and in every pond.
+    public mutating func renameFish(_ id: UUID, to newName: String?, in ponds: [Pond]) {
+        let trimmed = newName?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let finalName = (trimmed?.isEmpty == true) ? nil : trimmed
+        if let idx = customFish.firstIndex(where: { $0.id == id }) {
+            customFish[idx].name = finalName
+        }
+        if finalName == nil {
+            careByFishId[id] = nil
+        } else if careByFishId[id] == nil {
+            careByFishId[id] = FishCareState(lastFedAt: Date().timeIntervalSince1970)
+        }
+        for pond in ponds { pond.nameFish(id: id, name: finalName) }
     }
 
     public static func empty() -> SavedPondState { SavedPondState() }

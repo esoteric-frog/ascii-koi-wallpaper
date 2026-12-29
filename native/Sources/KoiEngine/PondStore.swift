@@ -27,6 +27,17 @@ public final class PondStore {
             let data = try Data(contentsOf: url)
             var decoded = try JSONDecoder().decode(SavedPondState.self, from: data)
             decoded.sanitizeRareUniqueness()
+            decoded.lilyPads = decoded.lilyPads.compactMap { pad in
+                guard pad.x.isFinite, pad.y.isFinite, pad.size.isFinite, pad.screen >= 0 else { return nil }
+                var p = pad
+                p.x = clamp(p.x, 0, 1); p.y = clamp(p.y, 0, 1); p.size = clamp(p.size, 2, 8)
+                return p
+            }
+            let padIds = Set(decoded.lilyPads.map(\.id))
+            decoded.frogs.removeAll { !padIds.contains($0.padId) }
+            for i in decoded.customFish.indices {
+                decoded.customFish[i].swimSpeed = clamp(decoded.customFish[i].swimSpeed, FishSpec.speedRange.lowerBound, FishSpec.speedRange.upperBound)
+            }
             decoded.backgroundFishCount = max(0, min(20, decoded.backgroundFishCount))
             decoded.activeSecondsSinceRare = max(0, decoded.activeSecondsSinceRare)
             decoded.nextRareTargetSeconds = max(5, decoded.nextRareTargetSeconds)

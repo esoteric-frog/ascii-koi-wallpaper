@@ -20,7 +20,7 @@ extension Pond {
     /// 14 sparkle phase, 15 spark, 16-23 caustic offsets (int, frac) x4, 24-26 eye, 27 gap, 28 dpr.
     public func gpuFrame(dim box: Box?) -> GPUFrame {
         var g = GPUFrame()
-        let order = fish.enumerated().filter { $0.element.seen > 0 }.sorted { $0.element.depth != $1.element.depth ? $0.element.depth < $1.element.depth : $0.offset < $1.offset }
+        let order = fish.enumerated().filter { $0.element.seen > 0 && $0.element.perch == nil }.sorted { $0.element.depth != $1.element.depth ? $0.element.depth < $1.element.depth : $0.offset < $1.offset }
         var sm = Sampler()
         let k = K, diag = hypot(cw, ch)
         for (_, f) in order.prefix(GPUFrame.maxFish) {
