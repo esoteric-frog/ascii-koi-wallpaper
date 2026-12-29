@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Lily pads: drop up to 12 on each screen from the menu bar, remove them one at a time, or clear them all in Pond Studio.
+- Lily pads: drop up to 12 for each screen from the menu bar. They spread over all your screens. Remove them one at a time, or clear them all in Pond Studio.
 - Frogs leap onto lily pads, sit with their legs folded, and leap back into the water. A frog keeps the same look and size in the water and on a pad.
 - Saved fish swim from one screen to the next where the screens touch, and keep their name and care.
 - Tank: move any fish out of the pond and back. Pond Studio has Pond and Tank tabs.

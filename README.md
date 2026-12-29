@@ -72,7 +72,7 @@ Open **Pond Studio** (`⌘,`) to design custom fish with a live Metal preview, m
 
 ### 4. Lily pads & frogs
 
-Drop up to 12 lily pads on each screen from the menu bar. About half of them bring a frog.
+Drop up to 12 lily pads for each screen from the menu bar. They spread over all your screens, with more on the bigger ones. About half of them bring a frog.
 
 <p align="center">
   <img src="./assets/readme/lily-pads.gif" width="720" alt="A pond frog swims to a lily pad, leaps on, sits with its legs folded, and leaps back into the water while koi swim past.">
